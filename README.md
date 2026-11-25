@@ -6,6 +6,10 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 
 **Status:** early development. Phases 1–2 of the spec are in progress; see [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
 
+## Download
+
+Latest installers for macOS, Windows and Linux: **[Releases → latest](https://github.com/mihajlopopara/keyharbor/releases/latest)**. Builds are not code-signed yet; the release page explains how to open them.
+
 ## Repository layout
 
 | Path | What |
@@ -42,6 +46,16 @@ Destructive tests only ever run against these local fixtures.
 A Linux container cannot produce `.app/.dmg` or Windows installers. CI (`.github/workflows/ci.yml`) builds them on native runners: Linux x64 (deb, AppImage, rpm), macOS arm64 and x64 (app, dmg), Windows x64 (NSIS, MSI). Artifacts are **unsigned** until signing credentials are configured, and are labelled `-unsigned`.
 
 For a native dev loop on macOS (optional): install Rust 1.95 via rustup, then `pnpm install && pnpm tauri dev`.
+
+### Publishing a release
+
+```bash
+scripts/bump-version.sh 0.2.0          # package.json, tauri.conf.json, Cargo.toml, Cargo.lock
+git commit -am "Release 0.2.0" && git push
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The tag runs the full CI (tests + all bundles) and then publishes a GitHub Release with every installer and checksum file. A tag with a suffix (`v0.2.0-beta.1`) is published as a pre-release. The release job refuses to publish if the tag and the app version differ (`scripts/check-version.sh`).
 
 ### Regenerating TypeScript types
 
