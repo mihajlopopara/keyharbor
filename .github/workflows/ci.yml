@@ -64,8 +64,10 @@ jobs:
       matrix:
         include:
           - { name: linux-x64, os: ubuntu-22.04, args: "--bundles deb,appimage,rpm" }
-          - { name: macos-arm64, os: macos-14, args: "--target aarch64-apple-darwin" }
-          - { name: macos-x64, os: macos-14, args: "--target x86_64-apple-darwin" }
+          # macos-latest is Apple Silicon; the x64 build cross-compiles there.
+          # Pinned macOS images get retired by GitHub (macos-14 already was).
+          - { name: macos-arm64, os: macos-latest, args: "--target aarch64-apple-darwin" }
+          - { name: macos-x64, os: macos-latest, args: "--target x86_64-apple-darwin" }
           - { name: windows-x64, os: windows-latest, args: "--bundles nsis,msi" }
     runs-on: ${{ matrix.os }}
     steps:
