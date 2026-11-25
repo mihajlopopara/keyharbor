@@ -2,6 +2,7 @@
 import type { Endpoint } from "./Endpoint";
 import type { Environment } from "./Environment";
 import type { Resp } from "./Resp";
+import type { SshSettings } from "./SshSettings";
 import type { Timeouts } from "./Timeouts";
 import type { TlsSettings } from "./TlsSettings";
 import type { Topology } from "./Topology";
@@ -14,4 +15,8 @@ username: string | null,
 /**
  * Whether a password is expected (stored separately).
  */
-has_password: boolean, db: number, resp: Resp, tls: TlsSettings, timeouts: Timeouts, read_only: boolean, environment: Environment, color: string | null, tags: Array<string>, folder: string | null, favorite: boolean, };
+has_password: boolean, db: number, resp: Resp, tls: TlsSettings, 
+/**
+ * Absent in profiles saved before SSH support; defaults to disabled.
+ */
+ssh: SshSettings, timeouts: Timeouts, read_only: boolean, environment: Environment, color: string | null, tags: Array<string>, folder: string | null, favorite: boolean, };

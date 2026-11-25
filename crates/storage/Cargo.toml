@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 keyring = "4.2.0"
-kh-engine = { version = "0.1.0", path = "../engine" }
+kh-engine = { path = "../engine" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

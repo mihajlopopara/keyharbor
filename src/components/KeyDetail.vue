@@ -1,0 +1,513 @@
+<script setup lang="ts">
+// Key detail: header (name/rename, type, TTL, delete) + editor per type.
+// Existing elements are edited with compare-and-set scripts (lib/writes.ts);
+// every write on a production connection asks for confirmation first.
+import { computed, ref, watch } from 'vue'
+import Button from 'primevue/button'
+import InputText from 'primevue/inputtext'
+import Select from 'primevue/select'
+import { useConfirm } from 'primevue/useconfirm'
+import { useToast } from 'primevue/usetoast'
+import type { Arg } from '@/lib/bindings/Arg'
+import type { Blob } from '@/lib/bindings/Blob'
+import type { EngineError } from '@/lib/bindings/EngineError'
+import type { KeyDetails } from '@/lib/bindings/KeyDetails'
+import type { KeyEntry } from '@/lib/bindings/KeyEntry'
+import { errorKindLabel, ipc, isEngineError } from '@/lib/ipc'
+import { b64ToBytes, bytesToB64, tryUtf8 } from '@/lib/bytes'
+import { argBlob, argBytes, argText, displayBytes, formatBytes, formatTtl, KEY_TYPES, typeColor } from '@/lib/keys'
+import { checkCas, evalArgs, LUA, runAll, WriteConflict } from '@/lib/writes'
+import type { OpenTab } from '@/stores/connections'
+import ByteEditor from './ByteEditor.vue'
+
+const props = defineProps<{ tab: OpenTab; entry: KeyEntry | null; creating: boolean }>()
+const emit = defineEmits<{ changed: [KeyEntry]; removed: [string]; created: [KeyEntry]; cancelCreate: [] }>()
+const confirm = useConfirm()
+const toast = useToast()
+
+const PAGE = 200
+const MAX_BYTES = 1024 * 1024
+const details = ref<KeyDetails | null>(null)
+const loading = ref(false)
+const loadingMore = ref(false)
+const error = ref<EngineError | null>(null)
+
+// Accumulated collection pages.
+type Row = { id: string; cells: string[]; a: Blob; b?: Blob; index?: number; score?: string; fields?: [Blob, Blob][] }
+const rows = ref<Row[]>([])
+const next = ref<string | null>(null)
+const selectedRow = ref<string | null>(null)
+
+// Editor buffers.
+const bufA = ref<Uint8Array>(new Uint8Array())
+const bufB = ref<Uint8Array>(new Uint8Array())
+const bufScore = ref('0')
+const editingNew = ref(false)
+const stringValue = ref<Uint8Array>(new Uint8Array())
+const nameInput = ref('')
+const ttlInput = ref('')
+const streamFields = ref<{ f: string; v: string }[]>([{ f: '', v: '' }])
+
+const target = computed(() => ({ connectionId: props.tab.session.connection_id, db: props.tab.db }))
+const keyArg = computed<Arg | null>(() => (props.entry ? argBlob(props.entry.key) : null))
+const keyName = computed(() => (props.entry ? displayBytes(props.entry.key) : ''))
+const isProd = computed(() => props.tab.profile.environment === 'production')
+const readOnly = computed(() => props.tab.session.read_only)
+const type = computed(() => details.value?.key_type ?? props.entry?.key_type ?? null)
+/** Binary (non-text) key names cannot be renamed through a text field safely. */
+const nameEditable = computed(() => !!props.entry && !props.entry.key.truncated && tryUtf8(b64ToBytes(props.entry.key.b64)) === keyName.value)
+
+function confirmProd(action: string): Promise<boolean> {
+  if (!isProd.value) return Promise.resolve(true)
+  return new Promise((resolve) =>
+    confirm.require({
+      header: 'Write to PRODUCTION',
+      message: `${action}\n\nServer: ${props.tab.profile.name}  ·  db ${props.tab.db}\nKey: ${keyName.value || '(new key)'}`,
+      acceptProps: { label: 'Apply to production', severity: 'danger', size: 'small' },
+      rejectProps: { label: 'Cancel', severity: 'secondary', text: true, size: 'small' },
+      accept: () => resolve(true),
+      reject: () => resolve(false),
+      onHide: () => resolve(false),
+    }),
+  )
+}
+
+function report(e: unknown) {
+  if (e instanceof WriteConflict) toast.add({ severity: 'warn', summary: 'Not saved', detail: e.message, life: 7000 })
+  else if (isEngineError(e)) toast.add({ severity: 'error', summary: errorKindLabel[e.kind], detail: e.message, life: 8000 })
+  else toast.add({ severity: 'error', summary: 'Error', detail: String(e), life: 8000 })
+}
+
+function toRows(d: KeyDetails): Row[] {
+  const v = d.value
+  const txt = (b: Blob) => displayBytes(b) + (b.truncated ? ' …' : '')
+  switch (v.kind) {
+    case 'hash':
+      return v.entries.map(([f, val]) => ({ id: f.b64, cells: [txt(f), txt(val)], a: f, b: val }))
+    case 'list':
+      return v.items.map((it, i) => ({ id: `${v.offset + i}`, cells: [`${v.offset + i}`, txt(it)], a: it, index: v.offset + i }))
+    case 'set':
+      return v.members.map((m) => ({ id: m.b64, cells: [txt(m)], a: m }))
+    case 'zset':
+      return v.members.map(([m, s]) => ({ id: m.b64, cells: [s, txt(m)], a: m, score: s }))
+    case 'stream':
+      return v.entries.map((e) => ({
+        id: e.id,
+        cells: [e.id, e.fields.map(([f, x]) => `${displayBytes(f)}=${displayBytes(x)}`).join('  ')],
+        a: { b64: '', len: 0, truncated: false },
+        fields: e.fields,
+      }))
+    default:
+      return []
+  }
+}
+
+async function load(append = false) {
+  if (!props.entry) return
+  append ? (loadingMore.value = true) : (loading.value = true)
+  error.value = null
+  try {
+    const d = await ipc.keyLoad({
+      request_id: crypto.randomUUID(),
+      connection_id: props.tab.session.connection_id,
+      db: props.tab.db,
+      key: argBlob(props.entry.key),
+      cursor: append ? next.value : null,
+      limit: PAGE,
+      max_bytes: MAX_BYTES,
+    })
+    details.value = d
+    const newRows = toRows(d)
+    if (append) {
+      const have = new Set(rows.value.map((r) => r.id))
+      rows.value.push(...newRows.filter((r) => !have.has(r.id))) // HSCAN/SSCAN may repeat
+    } else {
+      rows.value = newRows
+      selectedRow.value = null
+      editingNew.value = false
+    }
+    const v = d.value
+    next.value = 'next' in v ? v.next : null
+    if (v.kind === 'string') stringValue.value = b64ToBytes(v.value.b64)
+    nameInput.value = displayBytes(d.key)
+    ttlInput.value = d.ttl_ms >= 0 ? String(Math.ceil(d.ttl_ms / 1000)) : ''
+  } catch (e) {
+    error.value = e as EngineError
+  } finally {
+    loading.value = false
+    loadingMore.value = false
+  }
+}
+
+watch(
+  () => [props.entry?.key.b64, props.tab.db],
+  () => {
+    details.value = null
+    rows.value = []
+    if (props.entry) load()
+  },
+  { immediate: true },
+)
+
+function entryFromDetails(): KeyEntry | null {
+  const d = details.value
+  return d && props.entry ? { key: props.entry.key, key_type: d.key_type === 'none' ? null : d.key_type, ttl_ms: d.ttl_ms } : null
+}
+
+async function write(action: string, commands: Arg[][], casWhat?: string) {
+  if (!(await confirmProd(action))) return false
+  try {
+    const replies = await runAll(target.value, commands)
+    if (casWhat) checkCas(replies[0], casWhat)
+    await load()
+    const e = entryFromDetails()
+    if (e) emit('changed', e)
+    return true
+  } catch (e) {
+    report(e)
+    return false
+  }
+}
+
+// ---- header actions
+async function saveTtl() {
+  if (!keyArg.value) return
+  const s = ttlInput.value.trim()
+  if (s === '' || s === '-1') {
+    await write('Remove expiry (PERSIST)', [[argText('PERSIST'), keyArg.value]])
+  } else if (/^\d+$/.test(s) && Number(s) > 0) {
+    await write(`Set TTL to ${s}s (EXPIRE)`, [[argText('EXPIRE'), keyArg.value, argText(s)]])
+  } else {
+    toast.add({ severity: 'warn', summary: 'TTL must be a positive number of seconds, or empty for no expiry', life: 5000 })
+  }
+}
+
+async function rename() {
+  if (!keyArg.value || !props.entry) return
+  const newName = nameInput.value
+  if (!newName || newName === keyName.value) return
+  if (!nameEditable.value) return report('This key name is binary or too long to rename here; use the console.')
+  if (!(await confirmProd(`Rename to "${newName}"`))) return
+  try {
+    const [r] = await runAll(target.value, [[argText('RENAMENX'), keyArg.value, argText(newName)]])
+    if (r?.t === 'int' && r.v === '0') {
+      const overwrite = await new Promise<boolean>((resolve) =>
+        confirm.require({
+          header: 'Key already exists',
+          message: `"${newName}" already exists. Overwrite it? Its current value will be lost.`,
+          acceptProps: { label: 'Overwrite', severity: 'danger', size: 'small' },
+          rejectProps: { label: 'Cancel', severity: 'secondary', text: true, size: 'small' },
+          accept: () => resolve(true),
+          reject: () => resolve(false),
+          onHide: () => resolve(false),
+        }),
+      )
+      if (!overwrite) return
+      await runAll(target.value, [[argText('RENAME'), keyArg.value, argText(newName)]])
+    }
+    const oldB64 = props.entry.key.b64
+    const newBlob = { b64: bytesToB64(new TextEncoder().encode(newName)), len: newName.length, truncated: false }
+    emit('removed', oldB64)
+    emit('created', { key: newBlob, key_type: details.value?.key_type ?? null, ttl_ms: details.value?.ttl_ms ?? -1 })
+  } catch (e) {
+    report(e)
+  }
+}
+
+function removeKey() {
+  if (!keyArg.value || !props.entry) return
+  const b64 = props.entry.key.b64
+  confirm.require({
+    header: 'Delete key',
+    message: `Delete "${keyName.value}"?\n\nServer: ${props.tab.profile.name}  ·  db ${props.tab.db}`,
+    acceptProps: { label: 'Delete', severity: 'danger', size: 'small' },
+    rejectProps: { label: 'Cancel', severity: 'secondary', text: true, size: 'small' },
+    accept: async () => {
+      try {
+        await runAll(target.value, [[argText('UNLINK'), keyArg.value!]])
+        emit('removed', b64)
+      } catch (e) {
+        report(e)
+      }
+    },
+  })
+}
+defineExpose({ removeKey })
+
+// ---- string
+async function saveString() {
+  const d = details.value
+  if (!keyArg.value || d?.value.kind !== 'string') return
+  if (d.value.value.truncated) return
+  const original = b64ToBytes(d.value.value.b64)
+  await write('Save string value', [evalArgs(LUA.stringSet, keyArg.value, [original, stringValue.value])], 'The value')
+}
+
+// ---- collections
+const selected = computed(() => rows.value.find((r) => r.id === selectedRow.value) ?? null)
+
+function pick(r: Row) {
+  selectedRow.value = r.id
+  editingNew.value = false
+  bufA.value = b64ToBytes(r.a.b64)
+  bufB.value = r.b ? b64ToBytes(r.b.b64) : new Uint8Array()
+  bufScore.value = r.score ?? '0'
+}
+
+function startAdd() {
+  selectedRow.value = null
+  editingNew.value = true
+  bufA.value = new Uint8Array()
+  bufB.value = new Uint8Array()
+  bufScore.value = '0'
+  streamFields.value = [{ f: '', v: '' }]
+}
+
+const selTruncated = computed(() => !!selected.value && (selected.value.a.truncated || !!selected.value.b?.truncated))
+
+async function saveRow(where: 'left' | 'right' = 'right') {
+  const k = keyArg.value
+  if (!k) return
+  const t = type.value
+  const r = selected.value
+  let ok = false
+  if (editingNew.value) {
+    const cmds: Record<string, Arg[]> = {
+      hash: [argText('HSET'), k, argBytes(bufA.value), argBytes(bufB.value)],
+      list: [argText(where === 'left' ? 'LPUSH' : 'RPUSH'), k, argBytes(bufA.value)],
+      set: [argText('SADD'), k, argBytes(bufA.value)],
+      zset: [argText('ZADD'), k, argText(bufScore.value), argBytes(bufA.value)],
+      stream: [argText('XADD'), k, argText('*'), ...streamFields.value.filter((p) => p.f).flatMap((p) => [argText(p.f), argText(p.v)])],
+    }
+    const c = cmds[t ?? '']
+    if (!c) return
+    if (t === 'hash' && rows.value.some((x) => x.a.b64 === bytesToB64(bufA.value))) return report(new WriteConflict('That field already exists; select it to edit.'))
+    ok = await write(`Add to ${t}`, [c])
+  } else if (r) {
+    if (t === 'hash') ok = await write('Update hash field', [evalArgs(LUA.hashSet, k, [b64ToBytes(r.a.b64), b64ToBytes(r.b!.b64), bufA.value, bufB.value])], 'The field')
+    if (t === 'list') ok = await write(`Update list element #${r.index}`, [evalArgs(LUA.listSet, k, [String(r.index), b64ToBytes(r.a.b64), bufA.value])], 'The element')
+    if (t === 'set') ok = await write('Replace set member', [evalArgs(LUA.setReplace, k, [b64ToBytes(r.a.b64), bufA.value])], 'The member')
+    if (t === 'zset') ok = await write('Update sorted set member', [evalArgs(LUA.zsetReplace, k, [b64ToBytes(r.a.b64), bufA.value, bufScore.value])], 'The member')
+  }
+  if (ok) editingNew.value = false
+}
+
+async function deleteRow() {
+  const k = keyArg.value
+  const r = selected.value
+  if (!k || !r) return
+  const t = type.value
+  const cmd: Record<string, Arg[]> = {
+    hash: [argText('HDEL'), k, argBlob(r.a)],
+    set: [argText('SREM'), k, argBlob(r.a)],
+    zset: [argText('ZREM'), k, argBlob(r.a)],
+    stream: [argText('XDEL'), k, argText(r.id)],
+  }
+  if (t === 'list') {
+    await write(`Remove list element #${r.index}`, [evalArgs(LUA.listDel, k, [String(r.index), b64ToBytes(r.a.b64), `__kh_del_${crypto.randomUUID()}`])], 'The element')
+  } else if (cmd[t ?? '']) {
+    await write(`Remove ${t} element`, [cmd[t!]!])
+  }
+}
+
+/** Width of the first column per type (index / score / field / id). */
+const firstCol = computed(() => ({ list: 'w-14', zset: 'w-24', stream: 'w-44', hash: 'w-56' })[type.value ?? ''] ?? 'w-56')
+
+const columns = computed(() => {
+  switch (type.value) {
+    case 'hash': return ['Field', 'Value']
+    case 'list': return ['#', 'Element']
+    case 'set': return ['Member']
+    case 'zset': return ['Score', 'Member']
+    case 'stream': return ['ID', 'Fields']
+    default: return []
+  }
+})
+
+// ---- create key
+const newType = ref<string>('string')
+const newName = ref('')
+const newTtl = ref('')
+async function createKey() {
+  const name = newName.value
+  if (!name) return report(new WriteConflict('Enter a key name.'))
+  const k = argText(name)
+  const ttl = newTtl.value.trim()
+  if (ttl && !(/^\d+$/.test(ttl) && Number(ttl) > 0)) return report(new WriteConflict('TTL must be a positive number of seconds.'))
+  const first: Record<string, Arg[]> = {
+    string: [argText('SET'), k, argBytes(bufA.value), argText('NX'), ...(ttl ? [argText('EX'), argText(ttl)] : [])],
+    hash: [argText('HSET'), k, argBytes(bufA.value), argBytes(bufB.value)],
+    list: [argText('RPUSH'), k, argBytes(bufA.value)],
+    set: [argText('SADD'), k, argBytes(bufA.value)],
+    zset: [argText('ZADD'), k, argText(bufScore.value), argBytes(bufA.value)],
+    stream: [argText('XADD'), k, argText('*'), ...streamFields.value.filter((p) => p.f).flatMap((p) => [argText(p.f), argText(p.v)])],
+  }
+  if (!(await confirmProd(`Create ${newType.value} key "${name}"`))) return
+  try {
+    if (newType.value !== 'string') {
+      const [ex] = await runAll(target.value, [[argText('EXISTS'), k]])
+      if (ex?.t === 'int' && ex.v !== '0') throw new WriteConflict(`"${name}" already exists.`)
+    }
+    const [r] = await runAll(target.value, [first[newType.value]!])
+    if (newType.value === 'string' && r?.t === 'nil') throw new WriteConflict(`"${name}" already exists.`)
+    if (ttl && newType.value !== 'string') await runAll(target.value, [[argText('EXPIRE'), k, argText(ttl)]])
+    const blob = { b64: bytesToB64(new TextEncoder().encode(name)), len: name.length, truncated: false }
+    emit('created', { key: blob, key_type: newType.value, ttl_ms: ttl ? Number(ttl) * 1000 : -1 })
+    newName.value = ''
+    newTtl.value = ''
+  } catch (e) {
+    report(e)
+  }
+}
+watch(
+  () => props.creating,
+  (c) => {
+    if (c) {
+      bufA.value = new Uint8Array()
+      bufB.value = new Uint8Array()
+      bufScore.value = '0'
+      streamFields.value = [{ f: '', v: '' }]
+    }
+  },
+)
+</script>
+
+<template>
+  <!-- Create key -->
+  <div v-if="creating" class="flex h-full min-h-0 flex-col gap-2 p-3">
+    <div class="flex items-center gap-2">
+      <span class="kh-label w-14">Key</span>
+      <InputText v-model="newName" size="small" class="kh-mono flex-1" placeholder="new:key:name" autofocus />
+      <span class="kh-label">Type</span>
+      <Select v-model="newType" :options="[...KEY_TYPES]" size="small" class="w-28" />
+      <span class="kh-label">TTL (s)</span>
+      <InputText v-model="newTtl" size="small" class="w-20" placeholder="none" />
+    </div>
+    <template v-if="newType === 'stream'">
+      <div v-for="(p, i) in streamFields" :key="i" class="flex gap-1">
+        <InputText v-model="p.f" size="small" class="kh-mono w-48" placeholder="field" />
+        <InputText v-model="p.v" size="small" class="kh-mono flex-1" placeholder="value" />
+      </div>
+      <button type="button" class="self-start underline" @click="streamFields.push({ f: '', v: '' })">+ field</button>
+    </template>
+    <template v-else>
+      <div v-if="newType === 'zset'" class="flex items-center gap-2"><span class="kh-label w-14">Score</span><InputText v-model="bufScore" size="small" class="w-32" /></div>
+      <ByteEditor v-model="bufA" :label="newType === 'hash' ? 'Field' : newType === 'string' ? 'Value' : 'Element'" :single="newType === 'hash'" :rows="newType === 'string' ? 12 : 3" />
+      <ByteEditor v-if="newType === 'hash'" v-model="bufB" label="Value" :rows="6" />
+    </template>
+    <div class="flex justify-end gap-2">
+      <Button label="Cancel" size="small" severity="secondary" text @click="emit('cancelCreate')" />
+      <Button label="Create key" size="small" :disabled="readOnly" @click="createKey" />
+    </div>
+  </div>
+
+  <div v-else-if="!entry" class="kh-muted flex h-full items-center justify-center">Select a key to see its value.</div>
+
+  <div v-else class="flex h-full min-h-0 flex-col">
+    <!-- Header -->
+    <div class="flex items-center gap-2 border-b kh-border px-2 py-1.5" style="background: var(--kh-toolbar)">
+      <span class="kh-label">Key</span>
+      <InputText v-model="nameInput" size="small" class="kh-mono min-w-0 flex-1" :disabled="readOnly || !nameEditable" :title="nameEditable ? 'Edit and press Enter to rename' : 'Binary key name — rename from the console'" aria-label="Key name" @keydown.enter="rename" />
+      <span class="rounded px-1.5 text-[10px] font-bold uppercase text-white" :style="{ background: typeColor(type) }">{{ type ?? '—' }}</span>
+      <span class="kh-label">TTL (s)</span>
+      <InputText v-model="ttlInput" size="small" class="w-20" placeholder="∞" :disabled="readOnly" aria-label="TTL seconds" @keydown.enter="saveTtl" />
+      <Button icon="pi pi-check" size="small" text aria-label="Apply TTL" v-tooltip.bottom="'Apply TTL (empty = no expiry)'" :disabled="readOnly" @click="saveTtl" />
+      <Button icon="pi pi-refresh" size="small" text aria-label="Reload" v-tooltip.bottom="'Reload'" :loading="loading" @click="load()" />
+      <Button icon="pi pi-trash" size="small" text severity="danger" aria-label="Delete key" v-tooltip.bottom="'Delete key'" :disabled="readOnly" @click="removeKey" />
+    </div>
+    <div v-if="details" class="kh-muted flex gap-4 border-b kh-border px-2 py-0.5 text-[10.5px]">
+      <span>{{ details.key_type === 'string' ? 'size' : 'length' }}: {{ details.len?.toLocaleString() ?? '—' }}</span>
+      <span>TTL: {{ formatTtl(details.ttl_ms) }}</span>
+      <span>encoding: {{ details.encoding ?? '—' }}</span>
+      <span>memory: {{ formatBytes(details.memory_bytes) }}</span>
+      <span class="ml-auto">{{ details.duration_ms.toFixed(1) }} ms</span>
+    </div>
+
+    <div v-if="error" class="m-2 rounded border border-red-400 p-2" style="color: var(--kh-danger)">{{ errorKindLabel[error.kind] }}: {{ error.message }}</div>
+
+    <template v-if="details">
+      <div v-if="details.value.kind === 'missing'" class="kh-muted p-4">This key no longer exists (deleted or expired).</div>
+
+      <div v-else-if="details.value.kind === 'other'" class="kh-muted p-4">
+        Type <b>{{ details.value.type_name }}</b> (module or unknown) has no dedicated editor yet. Use the Console tab — all its commands work there.
+      </div>
+
+      <!-- String -->
+      <div v-else-if="details.value.kind === 'string'" class="flex min-h-0 flex-1 flex-col gap-1 p-2">
+        <div v-if="details.value.value.truncated" class="rounded border border-amber-500 px-2 py-1 text-[11px]">
+          Showing the first {{ formatBytes(MAX_BYTES) }} of {{ formatBytes(details.value.value.len) }}. Large values are read-only here.
+        </div>
+        <ByteEditor v-model="stringValue" class="min-h-0 flex-1" :readonly="readOnly || details.value.value.truncated" :rows="20" />
+        <div class="flex justify-end">
+          <Button label="Save" size="small" :disabled="readOnly || details.value.value.truncated" @click="saveString" />
+        </div>
+      </div>
+
+      <!-- Collections -->
+      <div v-else class="flex min-h-0 flex-1 flex-col">
+        <div class="flex h-[22px] items-center gap-2 border-b kh-border px-2 text-[11px] font-semibold kh-muted" style="background: var(--kh-toolbar)">
+          <span v-for="(c, i) in columns" :key="c" :class="i === columns.length - 1 ? 'flex-1' : [firstCol, 'shrink-0']">{{ c }}</span>
+        </div>
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <div
+            v-for="r in rows"
+            :key="r.id"
+            class="kh-row"
+            :class="{ 'kh-selected': r.id === selectedRow }"
+            @click="pick(r)"
+          >
+            <span v-for="(c, i) in r.cells" :key="i" class="kh-mono truncate" :class="i === r.cells.length - 1 ? 'min-w-0 flex-1' : [firstCol, 'shrink-0', type === 'list' || type === 'zset' ? 'kh-muted text-right pr-3' : '']" :title="c">{{ c }}</span>
+          </div>
+          <div v-if="!rows.length" class="kh-muted p-3">Empty.</div>
+          <button v-if="next" type="button" class="m-2 underline" :disabled="loadingMore" @click="load(true)">
+            {{ loadingMore ? 'Loading…' : `Load more (${rows.length.toLocaleString()} of ${details.len?.toLocaleString() ?? '?'})` }}
+          </button>
+        </div>
+
+        <!-- Element editor -->
+        <div class="flex flex-col gap-1 border-t kh-border p-2" style="background: var(--kh-toolbar)">
+          <div class="flex items-center gap-1">
+            <Button label="Add" icon="pi pi-plus" size="small" severity="secondary" :disabled="readOnly" @click="startAdd" />
+            <Button v-if="selected" label="Remove" icon="pi pi-minus" size="small" severity="secondary" :disabled="readOnly" @click="deleteRow" />
+            <span class="kh-muted ml-2 text-[11px]">
+              {{ editingNew ? `New ${type} element` : selected ? (type === 'stream' ? `Entry ${selected.id}` : 'Edit selected element') : 'Select a row to edit it' }}
+            </span>
+          </div>
+          <template v-if="(editingNew || selected) && type === 'stream'">
+            <template v-if="editingNew">
+              <div v-for="(p, i) in streamFields" :key="i" class="flex gap-1">
+                <InputText v-model="p.f" size="small" class="kh-mono w-40" placeholder="field" />
+                <InputText v-model="p.v" size="small" class="kh-mono flex-1" placeholder="value" />
+              </div>
+              <div class="flex gap-2">
+                <button type="button" class="underline" @click="streamFields.push({ f: '', v: '' })">+ field</button>
+                <span class="flex-1" />
+                <Button label="XADD" size="small" :disabled="readOnly" @click="saveRow()" />
+              </div>
+            </template>
+            <div v-else-if="selected" class="kh-mono max-h-40 overflow-auto">
+              <div v-for="(fv, i) in selected.fields" :key="i"><b>{{ displayBytes(fv[0]) }}</b> = {{ displayBytes(fv[1]) }}</div>
+              <div class="kh-muted mt-1 font-sans text-[11px]">Stream entries are immutable; remove and add a new one to change it.</div>
+            </div>
+          </template>
+          <template v-else-if="editingNew || selected">
+            <div v-if="selTruncated && !editingNew" class="text-[11px]" style="color: var(--kh-danger)">This element is larger than the display limit and cannot be edited here.</div>
+            <div class="grid gap-2" :class="type === 'hash' ? 'grid-cols-2' : 'grid-cols-1'">
+              <ByteEditor v-model="bufA" :label="type === 'hash' ? 'Field' : type === 'list' ? `Element${selected && !editingNew ? ' #' + selected.index : ''}` : 'Member'" :rows="type === 'hash' ? 2 : 3" :readonly="readOnly" />
+              <ByteEditor v-if="type === 'hash'" v-model="bufB" label="Value" :rows="3" :readonly="readOnly" />
+            </div>
+            <div class="flex items-center gap-2">
+              <template v-if="type === 'zset'"><span class="kh-label">Score</span><InputText v-model="bufScore" size="small" class="w-32" placeholder="e.g. 1.5, -inf" /></template>
+              <span class="flex-1" />
+              <template v-if="type === 'list' && editingNew">
+                <Button label="Push left" size="small" severity="secondary" :disabled="readOnly" @click="saveRow('left')" />
+                <Button label="Push right" size="small" :disabled="readOnly" @click="saveRow('right')" />
+              </template>
+              <Button v-else label="Save" size="small" :disabled="readOnly || (selTruncated && !editingNew)" @click="saveRow()" />
+            </div>
+          </template>
+        </div>
+      </div>
+    </template>
+  </div>
+</template>

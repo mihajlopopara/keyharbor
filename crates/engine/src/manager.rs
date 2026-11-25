@@ -86,10 +86,37 @@ pub struct ExecResponse {
     pub classification: Classification,
 }
 
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export)]
+pub struct PipelineRequest {
+    pub request_id: String,
+    pub connection_id: String,
+    pub db: Option<u32>,
+    pub commands: Vec<Vec<Arg>>,
+    pub timeout_ms: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[ts(export)]
+pub enum PipelineItem {
+    Ok { value: RValue },
+    Err { error: EngineError },
+}
+
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct PipelineResponse {
+    pub items: Vec<PipelineItem>,
+    pub duration_ms: f64,
+}
+
 struct Session {
     id: String,
     profile: ConnectionProfile,
     secrets: Secrets,
+    /// SSH tunnel; all Redis connections of this session go through it.
+    tunnel: Option<crate::ssh::SshTunnel>,
     shared: Mutex<HashMap<u32, MultiplexedConnection>>,
     permits: Arc<Semaphore>,
     state: Mutex<ConnState>,
@@ -98,6 +125,10 @@ struct Session {
 }
 
 impl Session {
+    fn tunnel_addr(&self) -> Option<std::net::SocketAddr> {
+        self.tunnel.as_ref().map(|t| t.local_addr)
+    }
+
     fn target(&self) -> String {
         match &self.profile.endpoint {
             crate::profile::Endpoint::Tcp { host, port } => format!("{host}:{port}"),
@@ -110,7 +141,7 @@ impl Session {
     }
 
     async fn open(&self, db: u32) -> EngineResult<MultiplexedConnection> {
-        let built = build_client(&self.profile, &self.secrets, db)?;
+        let built = build_client(&self.profile, &self.secrets, db, self.tunnel_addr())?;
         let fut = built.client.get_multiplexed_async_connection_with_config(&built.config);
         tokio::select! {
             r = fut => r.map_err(|e| {
@@ -148,6 +179,10 @@ pub struct Engine {
     sessions: RwLock<HashMap<String, Arc<Session>>>,
     ops: Mutex<HashMap<String, OpHandle>>,
     pub limits: Limits,
+    pub activity: crate::activity::ActivityLog,
+    pub(crate) consoles: crate::console::Consoles,
+    pub(crate) pubsubs: crate::pubsub::PubSubs,
+    known_hosts: RwLock<Option<crate::ssh::KnownHosts>>,
 }
 
 impl Default for Engine {
@@ -157,7 +192,7 @@ impl Default for Engine {
 }
 
 /// Removes the op from the registry however the request ends.
-struct OpGuard<'a> {
+pub(crate) struct OpGuard<'a> {
     engine: &'a Engine,
     id: String,
 }
@@ -175,7 +210,22 @@ impl Engine {
             sessions: RwLock::new(HashMap::new()),
             ops: Mutex::new(HashMap::new()),
             limits: Limits::default(),
+            activity: Default::default(),
+            consoles: Default::default(),
+            pubsubs: Default::default(),
+            known_hosts: RwLock::new(None),
         }
+    }
+
+    /// Where confirmed SSH host keys are stored (the app data dir in the desktop app).
+    pub fn set_known_hosts_file(&self, path: std::path::PathBuf) {
+        *self.known_hosts.write().unwrap() = Some(crate::ssh::KnownHosts::with_app_file(path));
+    }
+
+    pub fn known_hosts(&self) -> crate::ssh::KnownHosts {
+        self.known_hosts.read().unwrap().clone().unwrap_or_else(|| {
+            crate::ssh::KnownHosts::with_app_file(std::env::temp_dir().join("keyharbor_known_hosts"))
+        })
     }
 
     fn session(&self, id: &str) -> EngineResult<Arc<Session>> {
@@ -199,8 +249,34 @@ impl Engine {
                 ),
             ));
         }
+        let tunnel = if profile.ssh.enabled {
+            let (host, port) = match &profile.endpoint {
+                crate::profile::Endpoint::Tcp { host, port } => (host.clone(), *port),
+                crate::profile::Endpoint::Unix { .. } => {
+                    return Err(EngineError::new(
+                        ErrorKind::Unsupported,
+                        "Unix sockets cannot be reached through SSH",
+                    ))
+                }
+            };
+            Some(
+                crate::ssh::open_tunnel(
+                    &profile.ssh,
+                    secrets.ssh_secret.as_deref(),
+                    &host,
+                    port,
+                    &self.known_hosts(),
+                    secrets.ssh_accept_host_key.as_deref(),
+                    Duration::from_millis(profile.timeouts.connect_ms.max(1) as u64),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let session = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
+            tunnel,
             secrets,
             shared: Mutex::new(HashMap::new()),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_OPS_PER_CONNECTION)),
@@ -228,6 +304,22 @@ impl Engine {
         }
     }
 
+    /// Profile, secrets and close-token of an open connection, for components
+    /// that need their own dedicated connections (console, Pub/Sub).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn connection_parts(
+        &self,
+        connection_id: &str,
+    ) -> EngineResult<(
+        ConnectionProfile,
+        Secrets,
+        CancellationToken,
+        Option<std::net::SocketAddr>,
+    )> {
+        let s = self.session(connection_id)?;
+        Ok((s.profile.clone(), s.secrets.clone(), s.closed.clone(), s.tunnel_addr()))
+    }
+
     pub fn sessions(&self) -> Vec<SessionInfo> {
         self.sessions
             .read()
@@ -243,7 +335,12 @@ impl Engine {
             return false;
         };
         s.closed.cancel();
+        if let Some(t) = &s.tunnel {
+            t.close();
+        }
         s.set_state(ConnState::Disconnected);
+        self.consoles_close_for(connection_id);
+        self.pubsubs_close_for(connection_id);
         for op in self.ops.lock().unwrap().values() {
             if op.connection_id == connection_id {
                 op.token.cancel();
@@ -252,15 +349,19 @@ impl Engine {
         true
     }
 
-    /// Request cancellation. Cancelling does NOT prove the server didn't execute it.
+    /// Request cancellation of `request_id` and of its per-line operations
+    /// (`request_id#0`, `#1`, …). Cancelling does NOT prove the server didn't
+    /// execute it.
     pub fn cancel(&self, request_id: &str) -> bool {
-        match self.ops.lock().unwrap().get(request_id) {
-            Some(op) => {
+        let prefix = format!("{request_id}#");
+        let mut hit = false;
+        for (id, op) in self.ops.lock().unwrap().iter() {
+            if id == request_id || id.starts_with(&prefix) {
                 op.token.cancel();
-                true
+                hit = true;
             }
-            None => false,
         }
+        hit
     }
 
     pub async fn exec(&self, req: ExecRequest) -> EngineResult<ExecResponse> {
@@ -274,6 +375,15 @@ impl Engine {
             .collect::<EngineResult<Vec<_>>>()?;
         self.exec_bytes(&req.request_id, &req.connection_id, req.db, args, req.timeout_ms, None)
             .await
+    }
+
+    pub(crate) fn register_op(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        token: CancellationToken,
+    ) -> EngineResult<OpGuard<'_>> {
+        self.register(request_id, connection_id, token)
     }
 
     fn register(&self, request_id: &str, connection_id: &str, token: CancellationToken) -> EngineResult<OpGuard<'_>> {
@@ -297,7 +407,42 @@ impl Engine {
         })
     }
 
+    /// Executes one command and records it in the activity log.
     pub async fn exec_bytes(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        db: Option<u32>,
+        args: Vec<Vec<u8>>,
+        timeout_ms: Option<u32>,
+        parent: Option<&CancellationToken>,
+    ) -> EngineResult<ExecResponse> {
+        let started = Instant::now();
+        let log_db = self.log_db(connection_id, db);
+        let logged = [args.clone()];
+        let r = self
+            .exec_bytes_inner(request_id, connection_id, db, args, timeout_ms, parent)
+            .await;
+        self.log(connection_id, log_db, &logged, started, r.as_ref().err());
+        r
+    }
+
+    fn log_db(&self, connection_id: &str, db: Option<u32>) -> u32 {
+        db.or_else(|| self.sessions.read().unwrap().get(connection_id).map(|s| s.profile.db))
+            .unwrap_or(0)
+    }
+
+    fn log(&self, connection_id: &str, db: u32, cmds: &[Vec<Vec<u8>>], started: Instant, err: Option<&EngineError>) {
+        self.activity.record(
+            connection_id,
+            db,
+            cmds,
+            started.elapsed().as_secs_f64() * 1000.0,
+            err.map(|e| (e.kind, e.message.as_str())),
+        );
+    }
+
+    async fn exec_bytes_inner(
         &self,
         request_id: &str,
         connection_id: &str,
@@ -421,6 +566,183 @@ impl Engine {
                 Err(err)
             }
         }
+    }
+
+    /// Non-atomic pipeline on the shared connection: commands are sent together,
+    /// results come back in order, and one failing command does not hide the
+    /// others (per-item `Err`). Every command gets the same read-only and
+    /// session checks as `exec`. Blocking and stateful commands are refused.
+    pub async fn pipeline_raw(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        db: Option<u32>,
+        cmds: &[Vec<Vec<u8>>],
+        timeout_ms: Option<u32>,
+    ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
+        let started = Instant::now();
+        let log_db = self.log_db(connection_id, db);
+        let r = self
+            .pipeline_raw_inner(request_id, connection_id, db, cmds, timeout_ms)
+            .await;
+        // A pipeline that succeeded as a whole may still carry per-command errors.
+        let first_item_err = r
+            .as_ref()
+            .ok()
+            .and_then(|(items, _)| items.iter().find_map(|i| i.as_ref().err()));
+        self.log(
+            connection_id,
+            log_db,
+            cmds,
+            started,
+            r.as_ref().err().or(first_item_err),
+        );
+        r
+    }
+
+    async fn pipeline_raw_inner(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        db: Option<u32>,
+        cmds: &[Vec<Vec<u8>>],
+        timeout_ms: Option<u32>,
+    ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
+        const MAX_PIPELINE: usize = 5000;
+        let session = self.session(connection_id)?;
+        if cmds.is_empty() {
+            return Ok((vec![], 0.0));
+        }
+        if cmds.len() > MAX_PIPELINE {
+            return Err(EngineError::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "pipeline of {} commands exceeds the limit of {MAX_PIPELINE}",
+                    cmds.len()
+                ),
+            ));
+        }
+        let mut mutating = false;
+        for args in cmds {
+            if args.is_empty() || args[0].is_empty() {
+                return Err(EngineError::new(ErrorKind::InvalidInput, "empty command in pipeline"));
+            }
+            let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
+            if session.profile.read_only && !catalog::allowed_in_read_only(args) {
+                return Err(EngineError::new(
+                    ErrorKind::ReadOnlyMode,
+                    format!("{name} is not a verified read-only command; blocked by this connection's read-only mode"),
+                ));
+            }
+            let class = catalog::classify(args);
+            if class.session != SessionKind::Shared {
+                return Err(EngineError::new(
+                    ErrorKind::SessionRequired,
+                    format!("{name} cannot run inside a pipeline on a shared connection"),
+                ));
+            }
+            mutating |= class.risk != Risk::Read;
+        }
+
+        let db = db.unwrap_or(session.profile.db);
+        let token = CancellationToken::new();
+        let _guard = self.register(request_id, connection_id, token.clone())?;
+        let _permit = tokio::select! {
+            p = session.permits.clone().acquire_owned() => p.map_err(|_| EngineError::new(ErrorKind::NotConnected, "connection closed"))?,
+            _ = token.cancelled() => return Err(EngineError::new(ErrorKind::Cancelled, "cancelled before sending")),
+        };
+        let mut con = session.shared_conn(db).await?;
+        let timeout = match timeout_ms {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms as u64)),
+            None => Some(Duration::from_millis(session.profile.timeouts.command_ms.max(1) as u64)),
+        };
+
+        let mut pipe = redis::pipe();
+        pipe.ignore_errors();
+        for args in cmds {
+            let mut cmd = redis::Cmd::new();
+            for a in args {
+                cmd.arg(a.as_slice());
+            }
+            pipe.add_command(cmd);
+        }
+        let started = Instant::now();
+        let fut = pipe.query_async::<Vec<redis::Value>>(&mut con);
+        let sleep = async {
+            match timeout {
+                Some(t) => tokio::time::sleep(t).await,
+                None => std::future::pending().await,
+            }
+        };
+        let result = tokio::select! {
+            r = fut => r,
+            _ = token.cancelled() => return Err(after_send_abort(mutating, "cancelled")),
+            _ = session.closed.cancelled() => return Err(after_send_abort(mutating, "connection closed")),
+            _ = sleep => {
+                session.drop_shared(db);
+                return Err(after_send_abort(mutating, "timed out"));
+            }
+        };
+        let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
+        match result {
+            Ok(values) => {
+                session.set_state(ConnState::Connected);
+                let items = values
+                    .into_iter()
+                    .map(|v| match v {
+                        redis::Value::ServerError(e) => {
+                            Err(EngineError::from_server(e.code(), e.details().unwrap_or_default()))
+                        }
+                        other => Ok(other),
+                    })
+                    .collect();
+                Ok((items, duration_ms))
+            }
+            Err(e) => {
+                let err = EngineError::from_redis(&e, mutating);
+                if matches!(
+                    err.kind,
+                    ErrorKind::Network | ErrorKind::OutcomeUnknown | ErrorKind::Timeout
+                ) {
+                    session.drop_shared(db);
+                    session.set_state(ConnState::Reconnecting);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    /// Pipeline for the UI: typed, size-limited results in command order.
+    pub async fn pipeline(&self, req: PipelineRequest) -> EngineResult<PipelineResponse> {
+        let cmds = req
+            .commands
+            .into_iter()
+            .map(|c| {
+                c.into_iter()
+                    .map(|a| {
+                        a.into_bytes().map_err(|e| {
+                            EngineError::new(ErrorKind::InvalidInput, format!("invalid base64 argument: {e}"))
+                        })
+                    })
+                    .collect::<EngineResult<Vec<_>>>()
+            })
+            .collect::<EngineResult<Vec<_>>>()?;
+        let (items, duration_ms) = self
+            .pipeline_raw(&req.request_id, &req.connection_id, req.db, &cmds, req.timeout_ms)
+            .await?;
+        Ok(PipelineResponse {
+            items: items
+                .into_iter()
+                .map(|r| match r {
+                    Ok(v) => PipelineItem::Ok {
+                        value: convert(&v, &self.limits),
+                    },
+                    Err(error) => PipelineItem::Err { error },
+                })
+                .collect(),
+            duration_ms,
+        })
     }
 
     /// Execute workbench text: parse, then run each command in order.

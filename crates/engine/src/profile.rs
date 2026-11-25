@@ -19,6 +19,7 @@ pub enum Resp {
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Environment {
+    /// Local / development servers.
     #[default]
     Development,
     Staging,
@@ -65,6 +66,47 @@ pub struct TlsSettings {
     pub client_key_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum SshAuth {
+    #[default]
+    Password,
+    /// Private key file (optionally passphrase-protected).
+    Key,
+    /// Keys held by a running ssh-agent (SSH_AUTH_SOCK).
+    Agent,
+}
+
+/// SSH tunnel to reach Redis. Secrets (password / key passphrase) are stored
+/// separately in the credential store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SshSettings {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: SshAuth,
+    pub key_path: Option<String>,
+    /// Whether a password / passphrase is expected in the credential store.
+    pub has_secret: bool,
+}
+
+impl Default for SshSettings {
+    fn default() -> Self {
+        SshSettings {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            username: String::new(),
+            auth: SshAuth::Password,
+            key_path: None,
+            has_secret: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Timeouts {
@@ -101,6 +143,9 @@ pub struct ConnectionProfile {
     pub db: u32,
     pub resp: Resp,
     pub tls: TlsSettings,
+    /// Absent in profiles saved before SSH support; defaults to disabled.
+    #[serde(default)]
+    pub ssh: SshSettings,
     pub timeouts: Timeouts,
     pub read_only: bool,
     pub environment: Environment,
@@ -128,6 +173,7 @@ impl ConnectionProfile {
                 verify: true,
                 ..Default::default()
             },
+            ssh: SshSettings::default(),
             timeouts: Timeouts::default(),
             read_only: false,
             environment: Environment::Development,
@@ -232,6 +278,10 @@ fn pct_decode(s: &str) -> Result<String, String> {
 pub struct Secrets {
     pub password: Option<String>,
     pub client_key_passphrase: Option<String>,
+    /// SSH password or private-key passphrase.
+    pub ssh_secret: Option<String>,
+    /// SHA256 fingerprint the user just confirmed for an unknown SSH host.
+    pub ssh_accept_host_key: Option<String>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -285,6 +335,14 @@ mod tests {
     }
 
     #[test]
+    fn profiles_saved_before_ssh_support_still_load() {
+        let mut v = serde_json::to_value(ConnectionProfile::new_tcp("old", "h", 1)).unwrap();
+        v.as_object_mut().unwrap().remove("ssh");
+        let p: ConnectionProfile = serde_json::from_value(v).unwrap();
+        assert!(!p.ssh.enabled);
+    }
+
+    #[test]
     fn uri_unix_socket() {
         let (p, _) = ConnectionProfile::from_uri("x", "unix:///tmp/redis.sock").unwrap();
         assert_eq!(
@@ -300,7 +358,10 @@ mod tests {
         let s = Secrets {
             password: Some("hunter2".into()),
             client_key_passphrase: None,
+            ssh_secret: Some("ssh-hunter3".into()),
+            ssh_accept_host_key: None,
         };
-        assert!(!format!("{s:?}").contains("hunter2"));
+        let d = format!("{s:?}");
+        assert!(!d.contains("hunter2") && !d.contains("hunter3"), "{d}");
     }
 }

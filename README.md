@@ -4,7 +4,12 @@
 
 Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works directly against Redis — no account, cloud service or internet needed.
 
-**Status:** early development. Phases 1–2 of the spec are in progress; see [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
+**Status:** early development, usable for day-to-day work on standalone Redis: key browser with editors for every core type, console with its own session (MULTI/WATCH/SELECT), Lua with a saved-script library, Pub/Sub, an activity log, TLS/mTLS and SSH tunnels. Cluster, Sentinel, dashboard, admin and transfer are not done yet. See [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
+
+### Using it
+- **Connections:** group them (type a group name or drag a connection onto a group), pick a color, and set the environment. Production gets a red banner and confirms every write. SSH: switch the form to *SSH*; the first connection shows the server's fingerprint for you to confirm.
+- **Views per connection:** Keys · Console · Lua · Pub/Sub · Log — switch with ⌘1–⌘5 (Ctrl+1–5 on Windows/Linux). ⌘/Ctrl+Enter runs the console or Lua script.
+- **Console:** commands are uppercased as you type (keys and values are never changed); wildcards like `KEYS user:*` work. Each console has its own connection, so `SELECT`, `MULTI`/`EXEC` and `WATCH` only affect that tab.
 
 ## Download
 
@@ -18,7 +23,7 @@ Latest installers for macOS, Windows and Linux: **[Releases → latest](https://
 | `crates/storage` (`kh-storage`) | SQLite (profiles, settings) with versioned migrations; OS credential store with session-only fallback. |
 | `src-tauri` | Desktop shell: IPC commands, window ownership checks, capabilities/CSP. |
 | `src` | Vue 3 frontend. `src/lib/bindings` is generated from Rust (ts-rs) — do not edit. |
-| `docker/`, `docker-compose.yml` | Toolchain image and Redis fixtures (standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2). |
+| `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, and an OpenSSH bastion. |
 | `DECISIONS.md` | Choices that affect compatibility, behavior or licensing. |
 
 ## Build and test (Docker — no local Rust needed)
@@ -33,7 +38,7 @@ scripts/dev.sh pnpm test                    # Vitest
 scripts/dev.sh pnpm typecheck
 scripts/dev.sh pnpm tauri build --bundles deb,appimage,rpm   # Linux packages
 scripts/dev.sh scripts/smoke-linux.sh /cache/target/release/keyharbor   # headless launch check
-scripts/dev.sh scripts/ui-e2e-linux.sh /cache/target/release/keyharbor redis-standalone /work/.e2e-out  # drive the real window, screenshots
+scripts/dev.sh scripts/ui-e2e-linux.sh /cache/target/release/keyharbor redis-standalone /work/.e2e-out redis-ssh  # drive the real window, screenshots
 ```
 
 `scripts/dev.sh` starts the Redis fixtures and generates throwaway TLS test certificates (`docker/tls/`, git-ignored) on first use. Build output lives in the `kh-target` Docker volume (`/cache/target` inside the container); copy bundles out with
@@ -67,9 +72,10 @@ CI fails if `src/lib/bindings` differs from what Rust generates.
 
 ## Known limitations (current)
 
-- Only **standalone** topology connects; Cluster and Sentinel return "not implemented yet" (Phase 4). SSH tunnels: Phase 4.
-- The console runs one command at a time on shared connections. `MULTI/WATCH/SELECT/HELLO/CLIENT TRACKING` and `SUBSCRIBE/MONITOR` are refused with an explanation until isolated sessions land (Phases 3 and 6).
-- Read-only mode allows only commands in the built-in verified read table; module read commands are blocked until server catalog detection (Phase 3).
-- Reconnect is lazy (next request opens a fresh connection); background reconnect with backoff/jitter and suspend/resume handling are open.
-- No key browser, type editors, Streams, Pub/Sub, dashboard, admin or transfer yet.
-- UI is verified by typecheck, unit tests and a headless Linux launch; no automated UI flow tests yet.
+- Only **standalone** topology (directly or through SSH); Cluster and Sentinel are not implemented.
+- `MONITOR`, stream consumer groups / live tail, dashboard metrics, admin screens, import/export of data and bulk operations are not built yet (the console can run the commands).
+- Read-only mode allows only commands in the built-in verified read table; module read commands are blocked until server catalog detection.
+- Shared connections reconnect lazily on the next request; suspend/resume handling is open. Pub/Sub reconnects automatically.
+- Strings larger than 1 MiB are shown truncated and read-only.
+- ssh-agent on Windows is not supported yet (use a key file).
+- Builds are not code-signed; see the release notes for how to open them.

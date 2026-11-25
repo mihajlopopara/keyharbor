@@ -9,6 +9,18 @@ import type { DiagResult } from './bindings/DiagResult'
 import type { EngineError } from './bindings/EngineError'
 import type { ExecRequest } from './bindings/ExecRequest'
 import type { ExecResponse } from './bindings/ExecResponse'
+import type { ActivityEntry } from './bindings/ActivityEntry'
+import type { ConsoleInfo } from './bindings/ConsoleInfo'
+import type { ConsoleRun } from './bindings/ConsoleRun'
+import type { PubSubPoll } from './bindings/PubSubPoll'
+import type { SavedScript } from './bindings/SavedScript'
+import type { Arg } from './bindings/Arg'
+import type { KeyDetails } from './bindings/KeyDetails'
+import type { LoadRequest } from './bindings/LoadRequest'
+import type { PipelineRequest } from './bindings/PipelineRequest'
+import type { PipelineResponse } from './bindings/PipelineResponse'
+import type { ScanPage } from './bindings/ScanPage'
+import type { ScanRequest } from './bindings/ScanRequest'
 import type { ParsedUri } from './bindings/ParsedUri'
 import type { ScriptItem } from './bindings/ScriptItem'
 import type { SecretStatus } from './bindings/SecretStatus'
@@ -36,23 +48,38 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const ipc = {
   appInfo: () => call<AppInfo>('app_info'),
   profilesList: () => call<StoredProfile[]>('profiles_list'),
-  profileSave: (profile: ConnectionProfile, password: string | null, remember: boolean) =>
-    call<SecretStatus | null>('profile_save', { profile, password, remember }),
+  profileSave: (profile: ConnectionProfile, password: string | null, remember: boolean, sshSecret: string | null = null) =>
+    call<SecretStatus | null>('profile_save', { profile, password, remember, sshSecret }),
   profileDelete: (id: string) => call<boolean>('profile_delete', { id }),
   profileDuplicate: (id: string) => call<ConnectionProfile>('profile_duplicate', { id }),
   profileFromUri: (name: string, uri: string) => call<ParsedUri>('profile_from_uri', { name, uri }),
   profilesExport: (ids: string[]) => call<string>('profiles_export', { ids }),
   profilesImport: (json: string) => call<ConnectionProfile[]>('profiles_import', { json }),
-  connectionTest: (profile: ConnectionProfile, password: string | null) =>
-    call<DiagResult[]>('connection_test', { profile, password }),
-  connectionOpen: (profileId: string, password: string | null) =>
-    call<SessionInfo>('connection_open', { profileId, password }),
+  connectionTest: (profile: ConnectionProfile, password: string | null, sshSecret: string | null = null, trustHostKey: string | null = null) =>
+    call<DiagResult[]>('connection_test', { profile, password, sshSecret, trustHostKey }),
+  connectionOpen: (profileId: string, password: string | null, trustHostKey: string | null = null) =>
+    call<SessionInfo>('connection_open', { profileId, password, trustHostKey }),
   connectionClose: (connectionId: string) => call<boolean>('connection_close', { connectionId }),
   connectionsList: () => call<SessionInfo[]>('connections_list'),
   exec: (req: ExecRequest) => call<ExecResponse>('exec', { req }),
   execScript: (requestId: string, connectionId: string, db: number | null, text: string) =>
     call<ScriptItem[]>('exec_script', { requestId, connectionId, db, text }),
   cancel: (requestId: string) => call<boolean>('cancel', { requestId }),
+  pipeline: (req: PipelineRequest) => call<PipelineResponse>('pipeline', { req }),
+  keysScan: (req: ScanRequest) => call<ScanPage>('keys_scan', { req }),
+  keyLoad: (req: LoadRequest) => call<KeyDetails>('key_load', { req }),
+  consoleOpen: (connectionId: string, db: number | null) => call<ConsoleInfo>('console_open', { connectionId, db }),
+  consoleExec: (consoleId: string, requestId: string, text: string) => call<ConsoleRun>('console_exec', { consoleId, requestId, text }),
+  consoleClose: (consoleId: string) => call<boolean>('console_close', { consoleId }),
+  pubsubOpen: (connectionId: string) => call<string>('pubsub_open', { connectionId }),
+  pubsubSubscribe: (pubsubId: string, channels: Arg[], patterns: Arg[], subscribe: boolean) =>
+    call<void>('pubsub_subscribe', { pubsubId, channels, patterns, subscribe }),
+  pubsubPoll: (pubsubId: string, afterSeq: number) => call<PubSubPoll>('pubsub_poll', { pubsubId, afterSeq }),
+  pubsubClose: (pubsubId: string) => call<boolean>('pubsub_close', { pubsubId }),
+  activitySince: (connectionId: string | null, afterSeq: number) => call<ActivityEntry[]>('activity_since', { connectionId, afterSeq }),
+  scriptsList: () => call<SavedScript[]>('scripts_list'),
+  scriptSave: (script: SavedScript) => call<SavedScript>('script_save', { script }),
+  scriptDelete: (id: string) => call<boolean>('script_delete', { id }),
   settingsGet: (key: string) => call<unknown>('settings_get', { key }),
   settingsSet: (key: string, value: unknown) => call<void>('settings_set', { key, value }),
 }
@@ -76,6 +103,7 @@ export function newProfile(): ConnectionProfile {
     db: 0,
     resp: 'resp3',
     tls: { enabled: false, verify: true, server_name: null, ca_cert_path: null, client_cert_path: null, client_key_path: null },
+    ssh: { enabled: false, host: '', port: 22, username: '', auth: 'password', key_path: null, has_secret: false },
     timeouts: { connect_ms: 10000, command_ms: 30000, idle_ms: 0, keepalive_s: 60 },
     read_only: false,
     environment: 'development',
@@ -84,6 +112,12 @@ export function newProfile(): ConnectionProfile {
     folder: null,
     favorite: false,
   }
+}
+
+/** Fingerprint from an SSH_UNKNOWN_HOST error, if that's what this is. */
+export function unknownHostFingerprint(e: EngineError): string | null {
+  if (e.kind !== 'ssh' || e.code !== 'SSH_UNKNOWN_HOST') return null
+  return /SHA256:[A-Za-z0-9+/=]+/.exec(e.message)?.[0] ?? null
 }
 
 /** Human labels for error kinds, so "unsupported" never looks like "forbidden". */

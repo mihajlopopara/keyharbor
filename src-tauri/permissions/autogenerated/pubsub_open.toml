@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pubsub-open"
+description = "Enables the pubsub_open command without any pre-configured scope."
+commands.allow = ["pubsub_open"]
+
+[[permission]]
+identifier = "deny-pubsub-open"
+description = "Denies the pubsub_open command without any pre-configured scope."
+commands.deny = ["pubsub_open"]

@@ -18,7 +18,7 @@ async fn main() {
     };
     let engine = Engine::new();
 
-    for d in diagnose(&p, &secrets).await {
+    for d in diagnose(&p, &secrets, &engine.known_hosts()).await {
         println!(
             "{:<10} {:<5} {:>8.1} ms  {}",
             format!("{:?}", d.step),

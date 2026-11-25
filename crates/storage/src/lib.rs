@@ -39,6 +39,15 @@ const MIGRATIONS: &[&str] = &[
         last_used_at INTEGER
     );
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    // v2: saved Lua scripts (local library, shared by all connections)
+    "CREATE TABLE scripts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        body TEXT NOT NULL,
+        keys TEXT NOT NULL DEFAULT '[]',
+        args TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL
+    );",
 ];
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
@@ -236,6 +245,85 @@ fn migrate(conn: &mut Connection) -> StorageResult<()> {
         tx.commit()?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- scripts
+
+/// A saved Lua script with its last-used KEYS and ARGV (as text).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SavedScript {
+    pub id: String,
+    pub name: String,
+    pub body: String,
+    pub keys: Vec<String>,
+    pub args: Vec<String>,
+    /// Unix millis.
+    pub updated_at: f64,
+}
+
+impl Store {
+    pub fn list_scripts(&self) -> StorageResult<Vec<SavedScript>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt =
+            db.prepare("SELECT id, name, body, keys, args, updated_at FROM scripts ORDER BY name COLLATE NOCASE")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        rows.map(|row| {
+            let (id, name, body, keys, args, t) = row?;
+            Ok(SavedScript {
+                id,
+                name,
+                body,
+                keys: serde_json::from_str(&keys)?,
+                args: serde_json::from_str(&args)?,
+                updated_at: t as f64,
+            })
+        })
+        .collect()
+    }
+
+    pub fn save_script(&self, sc: &SavedScript) -> StorageResult<SavedScript> {
+        if sc.name.trim().is_empty() {
+            return Err(StorageError::Invalid("script name is empty".into()));
+        }
+        let mut out = sc.clone();
+        if out.id.trim().is_empty() {
+            out.id = uuid::Uuid::new_v4().to_string();
+        }
+        out.updated_at = now() as f64;
+        self.db.lock().unwrap().execute(
+            "INSERT INTO scripts (id, name, body, keys, args, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET name = excluded.name, body = excluded.body, keys = excluded.keys,
+               args = excluded.args, updated_at = excluded.updated_at",
+            params![
+                out.id,
+                out.name,
+                out.body,
+                serde_json::to_string(&out.keys)?,
+                serde_json::to_string(&out.args)?,
+                out.updated_at as i64
+            ],
+        )?;
+        Ok(out)
+    }
+
+    pub fn delete_script(&self, id: &str) -> StorageResult<bool> {
+        Ok(self
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM scripts WHERE id = ?1", [id])?
+            > 0)
+    }
 }
 
 // ---------------------------------------------------------------- secrets
@@ -502,6 +590,57 @@ mod tests {
         assert!(s2
             .import_profiles(r#"{"format":"other","version":1,"profiles":[]}"#)
             .is_err());
+    }
+
+    #[test]
+    fn scripts_library_crud() {
+        let s = Store::open_in_memory().unwrap();
+        let mut sc = SavedScript {
+            id: String::new(),
+            name: "counter".into(),
+            body: "return redis.call('INCR', KEYS[1])".into(),
+            keys: vec!["c".into()],
+            args: vec![],
+            updated_at: 0.0,
+        };
+        sc = s.save_script(&sc).unwrap();
+        assert!(!sc.id.is_empty());
+        sc.body.push_str(" -- v2");
+        s.save_script(&sc).unwrap();
+        let all = s.list_scripts().unwrap();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].body.ends_with("v2"));
+        assert!(s
+            .save_script(&SavedScript {
+                name: " ".into(),
+                ..sc.clone()
+            })
+            .is_err());
+        assert!(s.delete_script(&sc.id).unwrap());
+        assert!(s.list_scripts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn v1_database_upgrades_to_current_schema_with_data() {
+        let dir = std::env::temp_dir().join(format!("kh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kh.sqlite");
+        // Build a v1 database by hand, as 0.1.x shipped it.
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(MIGRATIONS[0]).unwrap();
+        c.pragma_update(None, "user_version", 1).unwrap();
+        let p = sample();
+        c.execute(
+            "INSERT INTO profiles (id, data, created_at, updated_at) VALUES (?1, ?2, 0, 0)",
+            params![p.id, serde_json::to_string(&p).unwrap()],
+        )
+        .unwrap();
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(s.list_profiles().unwrap().len(), 1, "profiles survive the upgrade");
+        assert!(s.list_scripts().unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

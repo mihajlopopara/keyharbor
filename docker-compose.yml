@@ -22,6 +22,10 @@ services:
       KH_TEST_REDIS6_URL: redis://redis6:6379
       KH_TEST_TLS_HOST: redis-tls
       KH_TEST_TLS_DIR: /work/docker/tls
+      KH_TEST_SSH_HOST: redis-ssh
+      KH_TEST_SSH_PORT: "22"
+      KH_TEST_SSH_KEYS: /work/docker/ssh
+      KH_TEST_SSH_TARGET: redis-standalone
     profiles: ["tools"]
 
   redis-standalone:
@@ -59,6 +63,15 @@ services:
         --tls-ca-cert-file /tls/ca.crt --tls-auth-clients yes
     volumes: ["./docker/tls:/tls:ro"]
     ports: ["127.0.0.1:16390:6379", "127.0.0.1:16391:6380"]
+
+  # SSH bastion: password kh/kh-ssh-pass, keys from docker/ssh/. Reaches the
+  # other fixtures by service name, like a jump host inside a private network.
+  redis-ssh:
+    <<: *redis
+    build: { context: ., dockerfile: docker/sshd.Dockerfile }
+    image: keyharbor-sshd:1
+    volumes: ["./docker/ssh/authorized_keys:/etc/ssh/authorized_keys/kh:ro"]
+    ports: ["127.0.0.1:16322:22"]
 
 volumes:
   kh-target:

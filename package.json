@@ -1,7 +1,7 @@
 {
   "name": "keyharbor",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "packageManager": "pnpm@10.12.1",
   "scripts": {
@@ -13,10 +13,13 @@
     "bindings": "cargo test -p kh-engine -p kh-storage -p keyharbor export_bindings -- --nocapture"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
     "@codemirror/commands": "^6.11.2",
     "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.0",
+    "@lezer/highlight": "^1.2.5",
     "@primeuix/themes": "^1.2.5",
     "@tauri-apps/api": "^2.12.5",
     "pinia": "^4.1.0",

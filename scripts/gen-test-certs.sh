@@ -5,7 +5,7 @@ set -euo pipefail
 out="$(dirname "$0")/../docker/tls"
 mkdir -p "$out"
 cd "$out"
-[ -f ca.crt ] && [ -f server.crt ] && [ -f client.crt ] && exit 0
+if [ ! -f ca.crt ] || [ ! -f server.crt ] || [ ! -f client.crt ]; then
 openssl genrsa -out ca.key 2048 2>/dev/null
 openssl req -x509 -new -key ca.key -sha256 -days 3650 -subj "/CN=KeyHarbor Test CA" -out ca.crt
 openssl genrsa -out server.key 2048 2>/dev/null
@@ -22,3 +22,17 @@ openssl req -x509 -new -key other-ca.key -sha256 -days 3650 -subj "/CN=Untrusted
 chmod 644 ./*.key
 rm -f ./*.csr ./*.ext ./*.srl
 echo "test certificates written to $out"
+fi
+cd - >/dev/null
+
+# SSH client keys for the bastion fixture: one plain, one passphrase-protected.
+ssh_out="$(dirname "$0")/../docker/ssh"
+mkdir -p "$ssh_out"
+if [ ! -f "$ssh_out/id_plain" ]; then
+  ssh-keygen -q -t ed25519 -N "" -C kh-test-plain -f "$ssh_out/id_plain"
+  ssh-keygen -q -t ed25519 -N "kh-key-pass" -C kh-test-pass -f "$ssh_out/id_pass"
+  cat "$ssh_out/id_plain.pub" "$ssh_out/id_pass.pub" > "$ssh_out/authorized_keys"
+  chmod 600 "$ssh_out/id_plain" "$ssh_out/id_pass"   # ssh-add refuses readable private keys
+  chmod 644 "$ssh_out"/*.pub "$ssh_out/authorized_keys"
+  echo "ssh test keys written to $ssh_out"
+fi

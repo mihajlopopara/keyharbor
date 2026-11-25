@@ -447,7 +447,7 @@ async fn diagnostics_separate_failure_layers() {
     };
     kh_engine::manager::install_crypto_provider();
     let (p, s) = profile(&url);
-    let ok = diagnose(&p, &s).await;
+    let ok = diagnose(&p, &s, &kh_engine::Engine::new().known_hosts()).await;
     assert!(ok.iter().all(|d| d.ok), "{ok:?}");
     assert_eq!(ok.last().unwrap().step, DiagStep::Ping);
 
@@ -456,7 +456,7 @@ async fn diagnostics_separate_failure_layers() {
         host: "no-such-host.invalid".into(),
         port: 6379,
     };
-    let r = diagnose(&dns, &s).await;
+    let r = diagnose(&dns, &s, &kh_engine::Engine::new().known_hosts()).await;
     assert_eq!(
         (r[0].step, r[0].error.as_ref().unwrap().kind),
         (DiagStep::Dns, ErrorKind::Dns)
@@ -466,7 +466,7 @@ async fn diagnostics_separate_failure_layers() {
     if let kh_engine::profile::Endpoint::Tcp { port, .. } = &mut tcp.endpoint {
         *port = 1;
     }
-    let r = diagnose(&tcp, &s).await;
+    let r = diagnose(&tcp, &s, &kh_engine::Engine::new().known_hosts()).await;
     let last = r.last().unwrap();
     assert_eq!(
         (last.step, last.error.as_ref().unwrap().kind),
@@ -481,6 +481,7 @@ async fn diagnostics_separate_failure_layers() {
                 password: Some("nope".into()),
                 ..Default::default()
             },
+            &kh_engine::Engine::new().known_hosts(),
         )
         .await;
         let last = r.last().unwrap();

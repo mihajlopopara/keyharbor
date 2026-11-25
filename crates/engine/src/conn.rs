@@ -11,11 +11,19 @@ use ts_rs::TS;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Endpoint, Resp, Secrets};
 
-/// Resolves the TLS server name to the real TCP host so SNI/certificate checks
-/// use `server_name` while the socket goes to `host`.
+/// Where a mapped hostname really goes.
+enum MapTarget {
+    /// Resolve this other hostname instead (TLS server name ≠ TCP host).
+    Host(String),
+    /// Fixed socket address (local end of an SSH tunnel); the port is ignored.
+    Addr(SocketAddr),
+}
+
+/// Resolves `alias` to the real target so TLS SNI/certificate checks keep
+/// using the configured name while the socket goes elsewhere.
 struct MappedResolver {
     alias: String,
-    target_host: String,
+    target: MapTarget,
 }
 
 impl redis::io::AsyncDNSResolver for MappedResolver {
@@ -24,12 +32,18 @@ impl redis::io::AsyncDNSResolver for MappedResolver {
         host: &'b str,
         port: u16,
     ) -> redis::RedisFuture<'a, Box<dyn Iterator<Item = SocketAddr> + Send + 'a>> {
-        let target = if host == self.alias {
-            self.target_host.clone()
-        } else {
-            host.to_string()
+        let fixed = match &self.target {
+            MapTarget::Addr(a) if host == self.alias => Some(*a),
+            _ => None,
+        };
+        let target = match &self.target {
+            MapTarget::Host(h) if host == self.alias => h.clone(),
+            _ => host.to_string(),
         };
         Box::pin(async move {
+            if let Some(a) = fixed {
+                return Ok(Box::new(std::iter::once(a)) as Box<dyn Iterator<Item = SocketAddr> + Send>);
+            }
             let addrs: Vec<SocketAddr> = tokio::net::lookup_host((target.as_str(), port)).await?.collect();
             Ok(Box::new(addrs.into_iter()) as Box<dyn Iterator<Item = SocketAddr> + Send>)
         })
@@ -51,27 +65,51 @@ pub struct BuiltClient {
     pub config: AsyncConnectionConfig,
 }
 
-pub fn build_client(p: &ConnectionProfile, secrets: &Secrets, db: u32) -> EngineResult<BuiltClient> {
+/// `tunnel`: local end of an SSH tunnel; all traffic for the Redis host goes there.
+pub fn build_client(
+    p: &ConnectionProfile,
+    secrets: &Secrets,
+    db: u32,
+    tunnel: Option<SocketAddr>,
+) -> EngineResult<BuiltClient> {
     let mut resolver = None;
     let addr = match &p.endpoint {
         Endpoint::Tcp { host, port } if p.tls.enabled => {
             let sni = p.tls.server_name.clone().filter(|s| !s.trim().is_empty());
-            if let Some(name) = &sni {
-                if name != host {
-                    resolver = Some(MappedResolver {
-                        alias: name.clone(),
-                        target_host: host.clone(),
-                    });
-                }
+            let name = sni.clone().unwrap_or_else(|| host.clone());
+            if let Some(t) = tunnel {
+                resolver = Some(MappedResolver {
+                    alias: name.clone(),
+                    target: MapTarget::Addr(t),
+                });
+            } else if name != *host {
+                resolver = Some(MappedResolver {
+                    alias: name.clone(),
+                    target: MapTarget::Host(host.clone()),
+                });
             }
             ConnectionAddr::TcpTls {
-                host: sni.unwrap_or_else(|| host.clone()),
+                host: name,
                 port: *port,
                 insecure: !p.tls.verify,
                 tls_params: None,
             }
         }
-        Endpoint::Tcp { host, port } => ConnectionAddr::Tcp(host.clone(), *port),
+        Endpoint::Tcp { host, port } => {
+            if let Some(t) = tunnel {
+                resolver = Some(MappedResolver {
+                    alias: host.clone(),
+                    target: MapTarget::Addr(t),
+                });
+            }
+            ConnectionAddr::Tcp(host.clone(), *port)
+        }
+        Endpoint::Unix { .. } if tunnel.is_some() => {
+            return Err(EngineError::new(
+                ErrorKind::Unsupported,
+                "Unix sockets cannot be reached through an SSH tunnel",
+            ))
+        }
         #[cfg(unix)]
         Endpoint::Unix { path } => ConnectionAddr::Unix(path.into()),
         #[cfg(not(unix))]
@@ -159,6 +197,8 @@ pub fn build_client(p: &ConnectionProfile, secrets: &Secrets, db: u32) -> Engine
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum DiagStep {
+    /// SSH connect, host key, authentication and tunnel.
+    Ssh,
     Dns,
     Tcp,
     /// TLS handshake + AUTH/HELLO + PING (redis-rs performs these together).
@@ -181,11 +221,61 @@ fn elapsed_ms(t: Instant) -> f64 {
 }
 
 /// Step-by-step connection test separating DNS, TCP, TLS/auth and Redis errors.
-pub async fn diagnose(p: &ConnectionProfile, secrets: &Secrets) -> Vec<DiagResult> {
+pub async fn diagnose(p: &ConnectionProfile, secrets: &Secrets, known: &crate::ssh::KnownHosts) -> Vec<DiagResult> {
     let mut out = Vec::new();
     let connect_to = Duration::from_millis(p.timeouts.connect_ms.max(1) as u64);
 
-    if let Endpoint::Tcp { host, port } = &p.endpoint {
+    // Through SSH, DNS/TCP to the Redis host happen on the bastion; test the tunnel instead.
+    let mut tunnel = None;
+    if p.ssh.enabled {
+        let t = Instant::now();
+        let (host, port) = match &p.endpoint {
+            Endpoint::Tcp { host, port } => (host.clone(), *port),
+            Endpoint::Unix { .. } => {
+                out.push(fail(
+                    DiagStep::Ssh,
+                    t,
+                    ErrorKind::Unsupported,
+                    "Unix sockets cannot be reached through SSH".into(),
+                ));
+                return out;
+            }
+        };
+        match crate::ssh::open_tunnel(
+            &p.ssh,
+            secrets.ssh_secret.as_deref(),
+            &host,
+            port,
+            known,
+            secrets.ssh_accept_host_key.as_deref(),
+            connect_to,
+        )
+        .await
+        {
+            Ok(tun) => {
+                out.push(DiagResult {
+                    step: DiagStep::Ssh,
+                    ok: true,
+                    ms: elapsed_ms(t),
+                    detail: format!("{}@{}:{} → {host}:{port}", p.ssh.username, p.ssh.host, p.ssh.port),
+                    error: None,
+                });
+                tunnel = Some(tun);
+            }
+            Err(e) => {
+                out.push(DiagResult {
+                    step: DiagStep::Ssh,
+                    ok: false,
+                    ms: elapsed_ms(t),
+                    detail: e.message.clone(),
+                    error: Some(e),
+                });
+                return out;
+            }
+        }
+    }
+
+    if let (false, Endpoint::Tcp { host, port }) = (p.ssh.enabled, &p.endpoint) {
         let t = Instant::now();
         let addrs: Vec<SocketAddr> =
             match tokio::time::timeout(connect_to, tokio::net::lookup_host((host.as_str(), *port))).await {
@@ -247,7 +337,7 @@ pub async fn diagnose(p: &ConnectionProfile, secrets: &Secrets) -> Vec<DiagResul
     }
 
     let t = Instant::now();
-    let built = match build_client(p, secrets, p.db) {
+    let built = match build_client(p, secrets, p.db, tunnel.as_ref().map(|t| t.local_addr)) {
         Ok(b) => b,
         Err(e) => {
             out.push(DiagResult {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pubsub-close"
+description = "Enables the pubsub_close command without any pre-configured scope."
+commands.allow = ["pubsub_close"]
+
+[[permission]]
+identifier = "deny-pubsub-close"
+description = "Denies the pubsub_close command without any pre-configured scope."
+commands.deny = ["pubsub_close"]

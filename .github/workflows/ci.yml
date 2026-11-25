@@ -24,6 +24,9 @@ jobs:
       KH_TEST_TLS_HOST: 127.0.0.1
       KH_TEST_TLS_PORT: "16390"
       KH_TEST_MTLS_PORT: "16391"
+      KH_TEST_SSH_HOST: 127.0.0.1
+      KH_TEST_SSH_PORT: "16322"
+      KH_TEST_SSH_TARGET: redis-standalone
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -35,7 +38,8 @@ jobs:
         run: |
           scripts/gen-test-certs.sh
           echo "KH_TEST_TLS_DIR=$PWD/docker/tls" >> "$GITHUB_ENV"
-          docker compose up -d --wait redis-standalone redis-acl redis6 redis-tls
+          echo "KH_TEST_SSH_KEYS=$PWD/docker/ssh" >> "$GITHUB_ENV"
+          docker compose up -d --wait --build redis-standalone redis-acl redis6 redis-tls redis-ssh
       - run: cargo fmt --all --check
       - run: cargo clippy -p kh-engine -p kh-storage --all-targets -- -D warnings
       - run: cargo test -p kh-engine -p kh-storage

@@ -12,3 +12,4 @@
 /dist-bundles/
 /src-tauri/icons/android/
 /src-tauri/icons/ios/
+/docker/ssh/

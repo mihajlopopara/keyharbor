@@ -4,11 +4,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use kh_engine::activity::ActivityEntry;
 use kh_engine::conn::{diagnose, DiagResult};
-use kh_engine::manager::{ExecRequest, ExecResponse, SessionInfo};
+use kh_engine::console::ConsoleInfo;
+use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
+use kh_engine::manager::{ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
 use kh_engine::profile::{ConnectionProfile, Secrets};
+use kh_engine::pubsub::PubSubPoll;
+use kh_engine::value::Arg;
 use kh_engine::{Engine, EngineError, ErrorKind};
-use kh_storage::{SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
+use kh_storage::{SavedScript, SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 use ts_rs::TS;
@@ -111,10 +116,19 @@ async fn profile_save(
     mut profile: ConnectionProfile,
     password: Option<String>,
     remember: bool,
+    ssh_secret: Option<String>,
 ) -> CmdResult<Option<SecretStatus>> {
     require_main(&window)?;
     state
         .blocking(move |s, k| {
+            if let Some(sec) = ssh_secret.as_deref().filter(|x| !x.is_empty()) {
+                let kind = match profile.ssh.auth {
+                    kh_engine::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
+                    _ => SecretKind::SshPassword,
+                };
+                k.set(&profile.id, kind, sec, remember);
+                profile.ssh.has_secret = true;
+            }
             let status = match password.as_deref() {
                 None => None,
                 Some("") => {
@@ -200,28 +214,45 @@ async fn profiles_import(
         .await
 }
 
-async fn secrets_for(state: &AppState, profile: &ConnectionProfile, override_pw: Option<String>) -> CmdResult<Secrets> {
-    if override_pw.is_some() {
-        return Ok(Secrets {
-            password: override_pw,
-            ..Default::default()
-        });
-    }
-    if !profile.has_password {
-        return Ok(Secrets::default());
-    }
+async fn secrets_for(
+    state: &AppState,
+    profile: &ConnectionProfile,
+    override_pw: Option<String>,
+    override_ssh: Option<String>,
+    trust_host_key: Option<String>,
+) -> CmdResult<Secrets> {
     let id = profile.id.clone();
-    let password = state
-        .blocking(move |_, k| k.get(&id, SecretKind::Password).map_err(storage_err))
+    let need_pw = override_pw.is_none() && profile.has_password;
+    let ssh_kind = match profile.ssh.auth {
+        kh_engine::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
+        _ => SecretKind::SshPassword,
+    };
+    let need_ssh = profile.ssh.enabled && override_ssh.is_none() && profile.ssh.has_secret;
+    let (stored_pw, stored_ssh) = state
+        .blocking(move |_, k| {
+            let pw = if need_pw {
+                k.get(&id, SecretKind::Password).map_err(storage_err)?
+            } else {
+                None
+            };
+            let ssh = if need_ssh {
+                k.get(&id, ssh_kind).map_err(storage_err)?
+            } else {
+                None
+            };
+            Ok((pw, ssh))
+        })
         .await?;
-    if password.is_none() {
+    if need_pw && stored_pw.is_none() {
         return Err(EngineError::new(
             ErrorKind::Auth,
             "password is not stored for this profile; enter it to connect",
         ));
     }
     Ok(Secrets {
-        password,
+        password: override_pw.or(stored_pw),
+        ssh_secret: override_ssh.or(stored_ssh),
+        ssh_accept_host_key: trust_host_key,
         ..Default::default()
     })
 }
@@ -232,10 +263,12 @@ async fn connection_test(
     state: State<'_, AppState>,
     profile: ConnectionProfile,
     password: Option<String>,
+    ssh_secret: Option<String>,
+    trust_host_key: Option<String>,
 ) -> CmdResult<Vec<DiagResult>> {
     require_main(&window)?;
-    let secrets = secrets_for(&state, &profile, password).await?;
-    Ok(diagnose(&profile, &secrets).await)
+    let secrets = secrets_for(&state, &profile, password, ssh_secret, trust_host_key).await?;
+    Ok(diagnose(&profile, &secrets, &state.engine.known_hosts()).await)
 }
 
 #[tauri::command]
@@ -244,13 +277,14 @@ async fn connection_open(
     state: State<'_, AppState>,
     profile_id: String,
     password: Option<String>,
+    trust_host_key: Option<String>,
 ) -> CmdResult<SessionInfo> {
     require_main(&window)?;
     let pid = profile_id.clone();
     let profile = state
         .blocking(move |s, _| s.get_profile(&pid).map_err(storage_err))
         .await?;
-    let secrets = secrets_for(&state, &profile, password).await?;
+    let secrets = secrets_for(&state, &profile, password, None, trust_host_key).await?;
     let info = state.engine.connect(profile, secrets).await?;
     state
         .owners
@@ -285,6 +319,28 @@ fn connections_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdRes
 async fn exec(window: WebviewWindow, state: State<'_, AppState>, req: ExecRequest) -> CmdResult<ExecResponse> {
     state.check_owner(&window, &req.connection_id)?;
     state.engine.exec(req).await
+}
+
+#[tauri::command]
+async fn pipeline(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: PipelineRequest,
+) -> CmdResult<PipelineResponse> {
+    state.check_owner(&window, &req.connection_id)?;
+    state.engine.pipeline(req).await
+}
+
+#[tauri::command]
+async fn keys_scan(window: WebviewWindow, state: State<'_, AppState>, req: ScanRequest) -> CmdResult<ScanPage> {
+    state.check_owner(&window, &req.connection_id)?;
+    state.engine.scan_page(req).await
+}
+
+#[tauri::command]
+async fn key_load(window: WebviewWindow, state: State<'_, AppState>, req: LoadRequest) -> CmdResult<KeyDetails> {
+    state.check_owner(&window, &req.connection_id)?;
+    state.engine.load_key(req).await
 }
 
 #[derive(Serialize, TS)]
@@ -353,6 +409,171 @@ async fn settings_set(
         .await
 }
 
+fn own(state: &AppState, window: &WebviewWindow, id: &str) {
+    state
+        .owners
+        .lock()
+        .unwrap()
+        .insert(id.to_string(), window.label().to_string());
+}
+
+#[tauri::command]
+async fn console_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+    db: Option<u32>,
+) -> CmdResult<ConsoleInfo> {
+    state.check_owner(&window, &connection_id)?;
+    let info = state.engine.console_open(&connection_id, db).await?;
+    own(&state, &window, &info.console_id);
+    Ok(info)
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub struct ConsoleItem {
+    pub command: String,
+    pub result: ScriptItem,
+    /// The console connection was re-created before or by this command.
+    pub reset: bool,
+}
+
+#[derive(Serialize, TS)]
+#[ts(export)]
+pub struct ConsoleRun {
+    pub items: Vec<ConsoleItem>,
+    pub info: ConsoleInfo,
+}
+
+/// Runs console text line by line on the console's own session.
+#[tauri::command]
+async fn console_exec(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    console_id: String,
+    request_id: String,
+    text: String,
+) -> CmdResult<ConsoleRun> {
+    state.check_owner(&window, &console_id)?;
+    let cmds = kh_engine::parser::parse(&text).map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))?;
+    let mut items = Vec::with_capacity(cmds.len());
+    for (i, args) in cmds.into_iter().enumerate() {
+        let command = kh_engine::activity::redact(&args);
+        let (r, reset) = state
+            .engine
+            .console_exec(&console_id, &format!("{request_id}#{i}"), args, None)
+            .await;
+        let stop = matches!(&r, Err(e) if matches!(e.kind, ErrorKind::OutcomeUnknown | ErrorKind::Network | ErrorKind::NotConnected | ErrorKind::Cancelled | ErrorKind::Timeout));
+        items.push(ConsoleItem {
+            command,
+            result: match r {
+                Ok(response) => ScriptItem::Ok { response },
+                Err(error) => ScriptItem::Err { error },
+            },
+            reset,
+        });
+        if stop {
+            break;
+        }
+    }
+    Ok(ConsoleRun {
+        items,
+        info: state.engine.console_info(&console_id)?,
+    })
+}
+
+#[tauri::command]
+fn console_close(window: WebviewWindow, state: State<'_, AppState>, console_id: String) -> CmdResult<bool> {
+    state.check_owner(&window, &console_id)?;
+    state.owners.lock().unwrap().remove(&console_id);
+    Ok(state.engine.console_close(&console_id))
+}
+
+#[tauri::command]
+async fn pubsub_open(window: WebviewWindow, state: State<'_, AppState>, connection_id: String) -> CmdResult<String> {
+    state.check_owner(&window, &connection_id)?;
+    let id = state.engine.pubsub_open(&connection_id, None).await?;
+    own(&state, &window, &id);
+    Ok(id)
+}
+
+fn args_bytes(a: Vec<Arg>) -> CmdResult<Vec<Vec<u8>>> {
+    a.into_iter()
+        .map(|x| {
+            x.into_bytes()
+                .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))
+        })
+        .collect()
+}
+
+#[tauri::command]
+async fn pubsub_subscribe(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    pubsub_id: String,
+    channels: Vec<Arg>,
+    patterns: Vec<Arg>,
+    subscribe: bool,
+) -> CmdResult<()> {
+    state.check_owner(&window, &pubsub_id)?;
+    state
+        .engine
+        .pubsub_subscribe(&pubsub_id, args_bytes(channels)?, args_bytes(patterns)?, subscribe)
+        .await
+}
+
+#[tauri::command]
+fn pubsub_poll(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    pubsub_id: String,
+    after_seq: f64,
+) -> CmdResult<PubSubPoll> {
+    state.check_owner(&window, &pubsub_id)?;
+    state.engine.pubsub_poll(&pubsub_id, after_seq, 2000)
+}
+
+#[tauri::command]
+fn pubsub_close(window: WebviewWindow, state: State<'_, AppState>, pubsub_id: String) -> CmdResult<bool> {
+    state.check_owner(&window, &pubsub_id)?;
+    state.owners.lock().unwrap().remove(&pubsub_id);
+    Ok(state.engine.pubsub_close(&pubsub_id))
+}
+
+#[tauri::command]
+fn activity_since(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: Option<String>,
+    after_seq: f64,
+) -> CmdResult<Vec<ActivityEntry>> {
+    require_main(&window)?;
+    Ok(state.engine.activity.since(after_seq, connection_id.as_deref(), 2000))
+}
+
+#[tauri::command]
+async fn scripts_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Vec<SavedScript>> {
+    require_main(&window)?;
+    state.blocking(|s, _| s.list_scripts().map_err(storage_err)).await
+}
+
+#[tauri::command]
+async fn script_save(window: WebviewWindow, state: State<'_, AppState>, script: SavedScript) -> CmdResult<SavedScript> {
+    require_main(&window)?;
+    state
+        .blocking(move |s, _| s.save_script(&script).map_err(storage_err))
+        .await
+}
+
+#[tauri::command]
+async fn script_delete(window: WebviewWindow, state: State<'_, AppState>, id: String) -> CmdResult<bool> {
+    require_main(&window)?;
+    state
+        .blocking(move |s, _| s.delete_script(&id).map_err(storage_err))
+        .await
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -365,9 +586,12 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir().map_err(|e| format!("no app data dir: {e}"))?;
             let store = Store::open(&dir.join("keyharbor.sqlite"))?;
+            let engine = Engine::new();
+            // Confirmed SSH host keys live here; ~/.ssh/known_hosts is only read.
+            engine.set_known_hosts_file(dir.join("known_hosts"));
             tracing::info!(data_dir = %dir.display(), "storage ready");
             app.manage(AppState {
-                engine: Arc::new(Engine::new()),
+                engine: Arc::new(engine),
                 store: Arc::new(store),
                 secrets: Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop")))),
                 owners: Mutex::new(HashMap::new()),
@@ -408,6 +632,20 @@ pub fn run() {
             connections_list,
             exec,
             exec_script,
+            pipeline,
+            keys_scan,
+            key_load,
+            console_open,
+            console_exec,
+            console_close,
+            pubsub_open,
+            pubsub_subscribe,
+            pubsub_poll,
+            pubsub_close,
+            activity_since,
+            scripts_list,
+            script_save,
+            script_delete,
             cancel,
             settings_get,
             settings_set
