@@ -8,8 +8,10 @@ use ts_rs::TS;
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
 pub enum Resp {
-    #[default]
     Resp2,
+    /// Default: every supported server (Redis 6+) speaks RESP3, and it keeps
+    /// maps, doubles, booleans and big numbers typed.
+    #[default]
     Resp3,
 }
 
@@ -121,7 +123,7 @@ impl ConnectionProfile {
             username: None,
             has_password: false,
             db: 0,
-            resp: Resp::Resp2,
+            resp: Resp::default(),
             tls: TlsSettings {
                 verify: true,
                 ..Default::default()
@@ -270,6 +272,7 @@ mod tests {
     fn uri_ipv6_and_legacy_password() {
         let (p, pw) = ConnectionProfile::from_uri("x", "redis://:pw@[::1]:7000").unwrap();
         assert!(!p.tls.enabled, "redis:// must not enable TLS");
+        assert_eq!(p.resp, Resp::Resp3, "URI without ?protocol= keeps the RESP3 default");
         assert_eq!(
             p.endpoint,
             Endpoint::Tcp {

@@ -392,7 +392,11 @@ async fn cancel_blocking_command_releases_connection() {
 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let clients = run(&e, &c, None, vec![text("CLIENT"), text("LIST")]).await.unwrap();
-    let list = String::from_utf8(bulk_bytes(&clients.value)).unwrap();
+    // RESP3 returns CLIENT LIST as a verbatim string, RESP2 as a bulk string.
+    let list = match &clients.value {
+        RValue::Verbatim { text, .. } => text.clone(),
+        other => String::from_utf8(bulk_bytes(other)).unwrap(),
+    };
     assert!(!list.contains("cmd=blpop"), "blocked client left behind:\n{list}");
 }
 

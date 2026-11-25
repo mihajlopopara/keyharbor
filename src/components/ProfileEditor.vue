@@ -13,7 +13,7 @@ import { useToast } from 'primevue/usetoast'
 import type { ConnectionProfile } from '@/lib/bindings/ConnectionProfile'
 import type { DiagResult } from '@/lib/bindings/DiagResult'
 import type { EngineError } from '@/lib/bindings/EngineError'
-import { ipc, newProfile } from '@/lib/ipc'
+import { cloneProfile, ipc, newProfile } from '@/lib/ipc'
 import ErrorBox from './ErrorBox.vue'
 
 const props = defineProps<{ initial: ConnectionProfile | null }>()
@@ -34,7 +34,7 @@ const isNew = computed(() => !props.initial)
 
 watch(visible, (v) => {
   if (!v) return
-  p.value = structuredClone(props.initial ? { ...props.initial } : newProfile())
+  p.value = props.initial ? cloneProfile(props.initial) : newProfile()
   password.value = ''
   clearPassword.value = false
   uri.value = ''
@@ -61,7 +61,7 @@ function nullIfEmpty(s: string | null): string | null {
 }
 
 function normalized(): ConnectionProfile {
-  const x = structuredClone({ ...p.value })
+  const x = cloneProfile(p.value)
   x.username = nullIfEmpty(x.username)
   x.folder = nullIfEmpty(x.folder)
   x.color = nullIfEmpty(x.color)
@@ -122,7 +122,7 @@ async function save() {
 </script>
 
 <template>
-  <Dialog v-model:visible="visible" modal :header="isNew ? 'New connection' : `Edit ${initial?.name}`" class="w-[720px] max-w-[95vw]">
+  <Dialog v-model:visible="visible" modal :header="isNew ? 'New connection' : `Edit ${initial?.name}`" class="w-[760px] max-w-[95vw]" :content-style="{ overflowX: 'hidden' }">
     <div class="flex flex-col gap-4">
       <div class="flex gap-2">
         <InputText v-model="uri" class="flex-1 kh-mono" placeholder="redis://user:pass@host:6379/0 — paste to fill the form" aria-label="Connection URI" />
@@ -144,7 +144,7 @@ async function save() {
         <SelectButton v-model="endpointKind" :options="['tcp', 'unix']" :allow-empty="false" />
         <div v-if="p.endpoint.kind === 'tcp'" class="grid grid-cols-[1fr_120px] gap-3">
           <label class="flex flex-col gap-1">Host (DNS, IPv4 or IPv6) <InputText v-model="p.endpoint.host" class="kh-mono" /></label>
-          <label class="flex flex-col gap-1">Port <InputNumber v-model="p.endpoint.port" :min="1" :max="65535" :use-grouping="false" /></label>
+          <label class="flex flex-col gap-1">Port <InputNumber fluid v-model="p.endpoint.port" :min="1" :max="65535" :use-grouping="false" /></label>
         </div>
         <label v-else class="flex flex-col gap-1">Socket path <InputText v-model="p.endpoint.path" class="kh-mono" /></label>
       </fieldset>
@@ -164,14 +164,14 @@ async function save() {
 
       <fieldset class="grid grid-cols-4 gap-3">
         <legend class="mb-1 font-semibold">Protocol &amp; timeouts</legend>
-        <label class="flex flex-col gap-1">Database <InputNumber v-model="p.db" :min="0" :use-grouping="false" /></label>
+        <label class="flex flex-col gap-1">Database <InputNumber fluid v-model="p.db" :min="0" :use-grouping="false" /></label>
         <label class="flex flex-col gap-1">RESP
           <Select v-model="p.resp" :options="['resp2', 'resp3']" />
         </label>
-        <label class="flex flex-col gap-1">Connect (ms) <InputNumber v-model="p.timeouts.connect_ms" :min="100" :use-grouping="false" /></label>
-        <label class="flex flex-col gap-1">Command (ms) <InputNumber v-model="p.timeouts.command_ms" :min="100" :use-grouping="false" /></label>
-        <label class="flex flex-col gap-1">Keepalive (s, 0=off) <InputNumber v-model="p.timeouts.keepalive_s" :min="0" :use-grouping="false" /></label>
-        <label class="col-span-3 flex items-center gap-2 self-end"><ToggleSwitch v-model="p.read_only" /> Read-only mode (enforced in the backend)</label>
+        <label class="flex flex-col gap-1">Connect (ms) <InputNumber fluid v-model="p.timeouts.connect_ms" :min="100" :use-grouping="false" /></label>
+        <label class="flex flex-col gap-1">Command (ms) <InputNumber fluid v-model="p.timeouts.command_ms" :min="100" :use-grouping="false" /></label>
+        <label class="flex flex-col gap-1">Keepalive (s, 0=off) <InputNumber fluid v-model="p.timeouts.keepalive_s" :min="0" :use-grouping="false" /></label>
+        <label class="col-span-3 flex items-center gap-2 self-end pb-2"><ToggleSwitch v-model="p.read_only" /> Read-only mode (enforced in the backend)</label>
       </fieldset>
 
       <fieldset class="flex flex-col gap-3">

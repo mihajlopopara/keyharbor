@@ -16,8 +16,28 @@ sleep 1
 start_app() { dbus-run-session -- "$bin" >>"$out/app.log" 2>&1 & app=$!; sleep 6; }
 stop_app() { pkill -x keyharbor || true; sleep 1; }
 
-# First launch creates the schema; then seed one profile.
-start_app; stop_app
+# Scenario 1 — create a profile through the editor (URI → Use URI → Test → Save).
+start_app
+win=$(xdotool search --name KeyHarbor | head -1)
+xdotool windowmove "$win" 0 0 windowsize "$win" 1280 820; sleep 1
+xdotool mousemove 263 66 click 1; sleep 3                          # "+" new connection
+xdotool mousemove 590 143 click 1; sleep 1
+xdotool type --delay 60 "redis://$host:6379/1"; sleep 1
+xdotool mousemove 954 143 click 1; sleep 2                         # Use URI
+xdotool mousemove 457 223 click 1; sleep 0.5; xdotool key ctrl+a
+xdotool type --delay 60 'Editor-made'; sleep 1
+xdotool mousemove 727 736 click 1; sleep 3                         # Test connection
+import -window root "$out/0a-editor-tested.png"
+xdotool mousemove 954 736 click 1; sleep 2                         # Save
+import -window root "$out/0b-editor-saved.png"
+stop_app
+saved=$(sqlite3 "$db" "select data from profiles where data like '%Editor-made%'")
+echo "$saved" | grep -q "\"host\":\"$host\"" && echo "$saved" | grep -q '"port":6379' && echo "$saved" | grep -q '"db":1' \
+  || { echo "FAIL: editor did not save the expected profile: $saved"; exit 1; }
+echo "editor flow: profile saved with host=$host port=6379 db=1"
+sqlite3 "$db" "delete from profiles"
+
+# Scenario 2 — seeded profile: connect and run commands.
 profile=$(cat <<JSON
 {"id":"e2e-profile","name":"E2E local","endpoint":{"kind":"tcp","host":"$host","port":6379},"topology":"standalone","username":null,"has_password":false,"db":0,"resp":"resp3","tls":{"enabled":false,"verify":true,"server_name":null,"ca_cert_path":null,"client_cert_path":null,"client_key_path":null},"timeouts":{"connect_ms":5000,"command_ms":5000,"idle_ms":0,"keepalive_s":60},"read_only":false,"environment":"production","color":"#0f766e","tags":["e2e"],"folder":null,"favorite":true}
 JSON
