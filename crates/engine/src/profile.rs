@@ -1,0 +1,303 @@
+//! Connection profile model. Profiles never contain secrets; secrets are
+//! supplied separately (`Secrets`) from the OS credential store or the session.
+
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Resp {
+    #[default]
+    Resp2,
+    Resp3,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Environment {
+    #[default]
+    Development,
+    Staging,
+    Production,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "lowercase")]
+#[ts(export)]
+pub enum Topology {
+    #[default]
+    Standalone,
+    Cluster,
+    Sentinel,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+#[ts(export)]
+pub enum Endpoint {
+    Tcp {
+        host: String,
+        port: u16,
+    },
+    /// Unix domain socket path (macOS/Linux only).
+    Unix {
+        path: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct TlsSettings {
+    pub enabled: bool,
+    /// Certificate *and* hostname verification. Default on; turning it off is an
+    /// explicit, visible profile setting.
+    pub verify: bool,
+    /// Name presented via SNI and checked against the certificate when it
+    /// differs from the TCP host (e.g. connecting through an IP or tunnel).
+    pub server_name: Option<String>,
+    /// PEM file paths. Contents are read at connect time.
+    pub ca_cert_path: Option<String>,
+    pub client_cert_path: Option<String>,
+    pub client_key_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Timeouts {
+    pub connect_ms: u32,
+    pub command_ms: u32,
+    /// Idle connections are closed after this long. 0 = never.
+    pub idle_ms: u32,
+    /// TCP keepalive interval; 0 disables.
+    pub keepalive_s: u32,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            connect_ms: 10_000,
+            command_ms: 30_000,
+            idle_ms: 0,
+            keepalive_s: 60,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub endpoint: Endpoint,
+    pub topology: Topology,
+    /// ACL username. `None` = legacy `AUTH <password>` / default user.
+    pub username: Option<String>,
+    /// Whether a password is expected (stored separately).
+    pub has_password: bool,
+    pub db: u32,
+    pub resp: Resp,
+    pub tls: TlsSettings,
+    pub timeouts: Timeouts,
+    pub read_only: bool,
+    pub environment: Environment,
+    pub color: Option<String>,
+    pub tags: Vec<String>,
+    pub folder: Option<String>,
+    pub favorite: bool,
+}
+
+impl ConnectionProfile {
+    pub fn new_tcp(name: &str, host: &str, port: u16) -> Self {
+        ConnectionProfile {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.into(),
+            endpoint: Endpoint::Tcp {
+                host: host.into(),
+                port,
+            },
+            topology: Topology::Standalone,
+            username: None,
+            has_password: false,
+            db: 0,
+            resp: Resp::Resp2,
+            tls: TlsSettings {
+                verify: true,
+                ..Default::default()
+            },
+            timeouts: Timeouts::default(),
+            read_only: false,
+            environment: Environment::Development,
+            color: None,
+            tags: vec![],
+            folder: None,
+            favorite: false,
+        }
+    }
+
+    /// Parse `redis://` / `rediss://` / `unix://` URIs. Any password found in the
+    /// URI is returned separately so it never lands in the profile.
+    pub fn from_uri(name: &str, uri: &str) -> Result<(Self, Option<String>), String> {
+        let (scheme, rest) = uri.split_once("://").ok_or("missing scheme")?;
+        let mut p = ConnectionProfile::new_tcp(name, "127.0.0.1", 6379);
+        let mut password = None;
+        match scheme {
+            "redis" | "rediss" | "valkey" | "valkeys" => {
+                p.tls.enabled = matches!(scheme, "rediss" | "valkeys");
+                let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+                let (userinfo, hostport) = match authority.rsplit_once('@') {
+                    Some((u, h)) => (Some(u), h),
+                    None => (None, authority),
+                };
+                if let Some(u) = userinfo {
+                    let (user, pass) = u.split_once(':').unwrap_or((u, ""));
+                    let user = pct_decode(user)?;
+                    if !user.is_empty() {
+                        p.username = Some(user);
+                    }
+                    if !pass.is_empty() {
+                        password = Some(pct_decode(pass)?);
+                        p.has_password = true;
+                    }
+                }
+                let (host, port) = split_host_port(hostport)?;
+                p.endpoint = Endpoint::Tcp {
+                    host,
+                    port: port.unwrap_or(6379),
+                };
+                let (db_part, query) = path.split_once('?').unwrap_or((path, ""));
+                if !db_part.is_empty() {
+                    p.db = db_part.parse().map_err(|_| format!("invalid database '{db_part}'"))?;
+                }
+                for kv in query.split('&').filter(|s| !s.is_empty()) {
+                    match kv.split_once('=').unwrap_or((kv, "")) {
+                        ("protocol", "resp3" | "3") => p.resp = Resp::Resp3,
+                        ("protocol", "resp2" | "2") => p.resp = Resp::Resp2,
+                        _ => {}
+                    }
+                }
+            }
+            "unix" | "redis+unix" => {
+                let (path, _) = rest.split_once('?').unwrap_or((rest, ""));
+                p.endpoint = Endpoint::Unix {
+                    path: format!("/{}", path.trim_start_matches('/')),
+                };
+            }
+            other => return Err(format!("unsupported scheme '{other}'")),
+        }
+        Ok((p, password))
+    }
+}
+
+fn split_host_port(s: &str) -> Result<(String, Option<u16>), String> {
+    if let Some(rest) = s.strip_prefix('[') {
+        let (h, after) = rest.split_once(']').ok_or("unterminated IPv6 address")?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p.parse().map_err(|_| format!("invalid port '{p}'"))?),
+            None => None,
+        };
+        return Ok((h.to_string(), port));
+    }
+    match s.rsplit_once(':') {
+        Some((h, p)) => Ok((
+            h.to_string(),
+            Some(p.parse().map_err(|_| format!("invalid port '{p}'"))?),
+        )),
+        None => Ok((s.to_string(), None)),
+    }
+}
+
+fn pct_decode(s: &str) -> Result<String, String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = s.get(i + 1..i + 3).ok_or("bad percent-encoding")?;
+            out.push(u8::from_str_radix(h, 16).map_err(|_| "bad percent-encoding")?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "percent-encoded value is not UTF-8".into())
+}
+
+/// Secrets supplied at connect time. Never serialized, never logged.
+#[derive(Clone, Default)]
+pub struct Secrets {
+    pub password: Option<String>,
+    pub client_key_passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Secrets")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field(
+                "client_key_passphrase",
+                &self.client_key_passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uri_parsing_extracts_password_separately() {
+        let (p, pw) =
+            ConnectionProfile::from_uri("x", "rediss://alice:s%40cret@example.com:6380/3?protocol=resp3").unwrap();
+        assert_eq!(
+            p.endpoint,
+            Endpoint::Tcp {
+                host: "example.com".into(),
+                port: 6380
+            }
+        );
+        assert_eq!(p.username.as_deref(), Some("alice"));
+        assert_eq!(pw.as_deref(), Some("s@cret"));
+        assert!(p.tls.enabled && p.tls.verify);
+        assert_eq!((p.db, p.resp), (3, Resp::Resp3));
+        assert!(!serde_json::to_string(&p).unwrap().contains("s@cret"));
+    }
+
+    #[test]
+    fn uri_ipv6_and_legacy_password() {
+        let (p, pw) = ConnectionProfile::from_uri("x", "redis://:pw@[::1]:7000").unwrap();
+        assert!(!p.tls.enabled, "redis:// must not enable TLS");
+        assert_eq!(
+            p.endpoint,
+            Endpoint::Tcp {
+                host: "::1".into(),
+                port: 7000
+            }
+        );
+        assert_eq!(p.username, None);
+        assert_eq!(pw.as_deref(), Some("pw"));
+    }
+
+    #[test]
+    fn uri_unix_socket() {
+        let (p, _) = ConnectionProfile::from_uri("x", "unix:///tmp/redis.sock").unwrap();
+        assert_eq!(
+            p.endpoint,
+            Endpoint::Unix {
+                path: "/tmp/redis.sock".into()
+            }
+        );
+    }
+
+    #[test]
+    fn secrets_debug_is_redacted() {
+        let s = Secrets {
+            password: Some("hunter2".into()),
+            client_key_passphrase: None,
+        };
+        assert!(!format!("{s:?}").contains("hunter2"));
+    }
+}

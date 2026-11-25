@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-profile-from-uri"
+description = "Enables the profile_from_uri command without any pre-configured scope."
+commands.allow = ["profile_from_uri"]
+
+[[permission]]
+identifier = "deny-profile-from-uri"
+description = "Denies the profile_from_uri command without any pre-configured scope."
+commands.deny = ["profile_from_uri"]

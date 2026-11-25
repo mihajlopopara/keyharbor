@@ -1,0 +1,17 @@
+[package]
+name = "kh-storage"
+description = "KeyHarbor local storage: SQLite profiles/settings with migrations, OS credential store."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+keyring = "4.2.0"
+kh-engine = { version = "0.1.0", path = "../engine" }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+ts-rs = { version = "12.0.1", features = ["serde-compat", "no-serde-warnings"] }
+uuid = { version = "1.29.3", features = ["v4", "serde"] }

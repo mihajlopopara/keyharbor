@@ -1,0 +1,3 @@
+user default on >default-secret ~* &* +@all
+user kh on >kh-secret ~* &* +@all
+user reader on >reader-secret ~* &* -@all +@read +@connection

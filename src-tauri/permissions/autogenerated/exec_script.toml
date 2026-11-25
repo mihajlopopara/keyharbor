@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-exec-script"
+description = "Enables the exec_script command without any pre-configured scope."
+commands.allow = ["exec_script"]
+
+[[permission]]
+identifier = "deny-exec-script"
+description = "Denies the exec_script command without any pre-configured scope."
+commands.deny = ["exec_script"]

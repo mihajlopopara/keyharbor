@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connection-close"
+description = "Enables the connection_close command without any pre-configured scope."
+commands.allow = ["connection_close"]
+
+[[permission]]
+identifier = "deny-connection-close"
+description = "Denies the connection_close command without any pre-configured scope."
+commands.deny = ["connection_close"]

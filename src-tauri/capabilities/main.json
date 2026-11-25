@@ -1,0 +1,26 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main-window",
+  "description": "Only the main window may call KeyHarbor commands. No shell, fs or http plugins are exposed.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "allow-app-info",
+    "allow-profiles-list",
+    "allow-profile-save",
+    "allow-profile-delete",
+    "allow-profile-duplicate",
+    "allow-profile-from-uri",
+    "allow-profiles-export",
+    "allow-profiles-import",
+    "allow-connection-test",
+    "allow-connection-open",
+    "allow-connection-close",
+    "allow-connections-list",
+    "allow-exec",
+    "allow-exec-script",
+    "allow-cancel",
+    "allow-settings-get",
+    "allow-settings-set"
+  ]
+}

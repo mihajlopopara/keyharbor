@@ -1,0 +1,14 @@
+/node_modules
+/dist
+/target
+/src-tauri/target
+/src-tauri/gen/schemas
+*.log
+.DS_Store
+.env
+/docker/tls/
+/.e2e-out/
+/.pnpm-store/
+/dist-bundles/
+/src-tauri/icons/android/
+/src-tauri/icons/ios/

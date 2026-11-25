@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["crates/engine", "crates/storage", "src-tauri"]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "UNLICENSED"
+rust-version = "1.95"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"

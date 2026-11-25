@@ -1,0 +1,67 @@
+# Dev toolchain + Redis fixtures. Destructive tests run ONLY against these fixtures.
+name: keyharbor
+
+x-redis: &redis
+  restart: "no"
+
+services:
+  dev:
+    build: { context: ., dockerfile: docker/dev.Dockerfile }
+    image: keyharbor-dev:1
+    working_dir: /work
+    volumes:
+      - .:/work
+      - kh-target:/cache/target
+      - kh-cargo-registry:/usr/local/cargo/registry
+      - kh-pnpm-store:/cache/pnpm-store
+      - kh-node-modules:/work/node_modules
+    environment:
+      npm_config_store_dir: /cache/pnpm-store
+      KH_TEST_REDIS_URL: redis://redis-standalone:6379
+      KH_TEST_REDIS_ACL_URL: redis://kh:kh-secret@redis-acl:6379
+      KH_TEST_REDIS6_URL: redis://redis6:6379
+      KH_TEST_TLS_HOST: redis-tls
+      KH_TEST_TLS_DIR: /work/docker/tls
+    profiles: ["tools"]
+
+  redis-standalone:
+    <<: *redis
+    image: redis:8.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:16379:6379"]
+
+  redis-acl:
+    <<: *redis
+    image: redis:7.4-alpine
+    command: ["redis-server", "--save", "", "--aclfile", "/etc/redis/users.acl"]
+    volumes: ["./docker/redis/users.acl:/etc/redis/users.acl:ro"]
+    ports: ["127.0.0.1:16380:6379"]
+
+  redis6:
+    <<: *redis
+    image: redis:6.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:16381:6379"]
+
+  # TLS on 6379 (server auth only) and mTLS on 6380 (client cert required).
+  redis-tls:
+    <<: *redis
+    image: redis:8.2-alpine
+    command:
+      - sh
+      - -c
+      - >
+        redis-server --save "" --port 0
+        --tls-port 6379 --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key
+        --tls-ca-cert-file /tls/ca.crt --tls-auth-clients no &
+        exec redis-server --save "" --port 0
+        --tls-port 6380 --tls-cert-file /tls/server.crt --tls-key-file /tls/server.key
+        --tls-ca-cert-file /tls/ca.crt --tls-auth-clients yes
+    volumes: ["./docker/tls:/tls:ro"]
+    ports: ["127.0.0.1:16390:6379", "127.0.0.1:16391:6380"]
+
+volumes:
+  kh-target:
+  kh-cargo-registry:
+  kh-pnpm-store:
+  kh-node-modules:

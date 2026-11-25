@@ -1,0 +1,38 @@
+@layer theme, base, primevue, components, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/preflight.css' layer(base);
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+@custom-variant dark (&:where(.kh-dark, .kh-dark *));
+
+:root {
+  --kh-bg: #f7f8f8;
+  --kh-panel: #ffffff;
+  --kh-border: #e2e6e6;
+  --kh-text: #1c2526;
+  --kh-muted: #64706f;
+  --kh-accent: #0f766e;
+  --kh-prod: #b42318;
+  --kh-mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
+}
+.kh-dark {
+  --kh-bg: #0f1415;
+  --kh-panel: #161d1e;
+  --kh-border: #263132;
+  --kh-text: #e4ebea;
+  --kh-muted: #93a3a1;
+  --kh-accent: #2dd4bf;
+  --kh-prod: #f97066;
+}
+html, body, #app { height: 100%; }
+body {
+  margin: 0;
+  background: var(--kh-bg);
+  color: var(--kh-text);
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
+}
+.kh-mono { font-family: var(--kh-mono); }
+.kh-panel { background: var(--kh-panel); border-color: var(--kh-border); }
+.kh-muted { color: var(--kh-muted); }
+:focus-visible { outline: 2px solid var(--kh-accent); outline-offset: 1px; }
