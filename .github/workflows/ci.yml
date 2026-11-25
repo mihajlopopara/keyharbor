@@ -90,6 +90,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Build (unsigned)
         run: pnpm tauri build ${{ matrix.args }}
+      - name: macOS bundle signature is complete
+        if: runner.os == 'macOS'
+        run: |
+          app=$(find target -path '*/bundle/macos/KeyHarbor.app' -maxdepth 5 | head -1)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv "$app" 2>&1 | grep -E "Signature|flags"
       - name: Linux launch smoke test
         if: runner.os == 'Linux'
         run: scripts/smoke-linux.sh target/release/keyharbor
