@@ -197,6 +197,8 @@ pub fn build_client(
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum DiagStep {
+    /// Sentinel lookup or Cluster topology discovery.
+    Topology,
     /// SSH connect, host key, authentication and tunnel.
     Ssh,
     Dns,

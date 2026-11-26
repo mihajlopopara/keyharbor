@@ -20,6 +20,8 @@ const keys = ref<KeyEntry[]>([])
 const seen = new Set<string>()
 const cursor = ref('0')
 const complete = ref(false)
+const topologyChanged = ref(false)
+const isCluster = computed(() => props.tab.profile.topology === 'cluster')
 const scanning = ref(false)
 const stopRequested = ref(false)
 const error = ref<EngineError | null>(null)
@@ -53,8 +55,9 @@ async function scan(target: number) {
           keys.value.push(k)
         }
       }
-      cursor.value = page.cursor
+            cursor.value = page.cursor
       complete.value = page.complete
+      topologyChanged.value ||= page.topology_changed
     }
   } catch (e) {
     if (gen === generation) error.value = e as EngineError
@@ -68,7 +71,8 @@ function restart() {
   keys.value = []
   seen.clear()
   cursor.value = '0'
-  complete.value = false
+    complete.value = false
+  topologyChanged.value = false
   scanning.value = false
   scan(PAGE_TARGET)
 }
@@ -99,7 +103,18 @@ function patch(entry: KeyEntry | null, removedB64?: string) {
 }
 defineExpose({ restart, patch })
 
-const rows = computed(() => keys.value.map((k) => ({ k, name: displayBytes(k.key) })))
+/** Short node label: strip the prefix/suffix all node addresses share
+ *  (redis-cluster-1:6379, -2:6379 → "1", "2"). Full address on hover. */
+const nodeLabel = computed(() => {
+  const nodes = [...new Set(keys.value.map((k) => k.node).filter((n): n is string => !!n))]
+  if (nodes.length < 2) return (n: string) => n
+  let pre = nodes[0]!
+  for (const n of nodes) while (!n.startsWith(pre)) pre = pre.slice(0, -1)
+  let suf = nodes[0]!
+  for (const n of nodes) while (!n.endsWith(suf)) suf = suf.slice(1)
+  return (n: string) => n.slice(pre.length, n.length - suf.length) || n
+})
+const rows = computed(() => keys.value.map((k) => ({ k, name: displayBytes(k.key), node: k.node ? nodeLabel.value(k.node) : '' })))
 const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.selected) ?? null)
 </script>
 
@@ -120,14 +135,15 @@ const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.
     </div>
     <div class="flex h-[22px] items-center gap-2 border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
       <span class="w-12">Type</span>
-      <span class="flex-1">Key</span>
+            <span class="flex-1">Key</span>
+            <span v-if="isCluster" class="w-12">Node</span>
       <span class="w-14 text-right">TTL</span>
     </div>
     <div class="min-h-0 flex-1">
-      <VirtualScroller v-if="rows.length" :items="rows" :item-size="22" class="h-full" scroll-height="100%">
+      <VirtualScroller v-if="rows.length" :items="rows" :item-size="22" class="h-full" scroll-height="100%" :pt="{ content: { style: 'width: 100%' } }">
         <template #item="{ item, options }">
           <div
-            class="kh-row"
+                        class="kh-row w-full overflow-hidden"
             :class="[{ 'kh-selected': item.k.key.b64 === selected }, options.odd ? '' : '']"
             :style="{ background: item.k.key.b64 === selected ? undefined : options.index % 2 ? 'var(--kh-row-alt)' : 'transparent' }"
             role="option"
@@ -135,7 +151,8 @@ const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.
             @click="emit('select', item.k)"
           >
             <span class="w-12 shrink-0 text-[10px] font-semibold uppercase" :style="{ color: typeColor(item.k.key_type) }">{{ item.k.key_type ?? 'gone' }}</span>
-            <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.name }}</span>
+                        <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.name }}</span>
+            <span v-if="isCluster" class="kh-mono kh-muted w-12 shrink-0 truncate text-[10.5px]" :title="item.k.node ?? ''">{{ item.node }}</span>
             <span class="kh-muted w-14 shrink-0 text-right text-[10.5px]">{{ formatTtl(item.k.ttl_ms) }}</span>
           </div>
         </template>
@@ -149,8 +166,10 @@ const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.
       <i v-if="scanning" class="pi pi-spin pi-spinner text-[10px]" />
       <span class="kh-muted">
         {{ keys.length.toLocaleString() }} key{{ keys.length === 1 ? '' : 's' }}
-        · {{ complete ? 'scan complete' : scanning ? 'scanning…' : 'more available' }}
+                · {{ complete ? 'scan complete' : scanning ? 'scanning…' : 'more available' }}
+        <template v-if="isCluster"> · all primaries</template>
       </span>
+      <span v-if="topologyChanged" class="text-amber-600" title="Primaries changed during the scan; some keys may be missing or listed twice. Rescan for a full list.">topology changed</span>
       <span class="flex-1" />
       <button v-if="scanning" type="button" class="underline" @click="stopRequested = true">Stop</button>
       <template v-else-if="!complete">

@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "keyharbor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "kh-engine",
  "kh-storage",
@@ -2520,7 +2520,7 @@ dependencies = [
 
 [[package]]
 name = "kh-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -2541,7 +2541,7 @@ dependencies = [
 
 [[package]]
 name = "kh-storage"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "keyring",
  "kh-engine",

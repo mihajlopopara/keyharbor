@@ -14,6 +14,7 @@ pub mod profile;
 pub mod pubsub;
 pub mod slot;
 pub mod ssh;
+pub mod topology;
 pub mod value;
 
 pub use error::{EngineError, EngineResult, ErrorKind};

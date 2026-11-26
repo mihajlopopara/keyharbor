@@ -151,7 +151,7 @@ watch(
 
 function entryFromDetails(): KeyEntry | null {
   const d = details.value
-  return d && props.entry ? { key: props.entry.key, key_type: d.key_type === 'none' ? null : d.key_type, ttl_ms: d.ttl_ms } : null
+  return d && props.entry ? { key: props.entry.key, key_type: d.key_type === 'none' ? null : d.key_type, ttl_ms: d.ttl_ms, node: props.entry.node } : null
 }
 
 async function write(action: string, commands: Arg[][], casWhat?: string) {
@@ -208,7 +208,7 @@ async function rename() {
     const oldB64 = props.entry.key.b64
     const newBlob = { b64: bytesToB64(new TextEncoder().encode(newName)), len: newName.length, truncated: false }
     emit('removed', oldB64)
-    emit('created', { key: newBlob, key_type: details.value?.key_type ?? null, ttl_ms: details.value?.ttl_ms ?? -1 })
+    emit('created', { key: newBlob, key_type: details.value?.key_type ?? null, ttl_ms: details.value?.ttl_ms ?? -1, node: null })
   } catch (e) {
     report(e)
   }
@@ -352,7 +352,7 @@ async function createKey() {
     if (newType.value === 'string' && r?.t === 'nil') throw new WriteConflict(`"${name}" already exists.`)
     if (ttl && newType.value !== 'string') await runAll(target.value, [[argText('EXPIRE'), k, argText(ttl)]])
     const blob = { b64: bytesToB64(new TextEncoder().encode(name)), len: name.length, truncated: false }
-    emit('created', { key: blob, key_type: newType.value, ttl_ms: ttl ? Number(ttl) * 1000 : -1 })
+    emit('created', { key: blob, key_type: newType.value, ttl_ms: ttl ? Number(ttl) * 1000 : -1, node: null })
     newName.value = ''
     newTtl.value = ''
   } catch (e) {

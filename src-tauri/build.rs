@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "pubsub_poll",
     "pubsub_close",
     "activity_since",
+    "topology",
+    "sentinel_failover",
     "scripts_list",
     "script_save",
     "script_delete",

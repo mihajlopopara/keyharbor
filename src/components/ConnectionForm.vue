@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Inline connection form (no dialog). Mode switch TCP/IP · Socket · SSH,
 // color swatches, environment, TLS and advanced settings.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useConnections } from '@/stores/connections'
 import InputText from 'primevue/inputtext'
 import InputNumber from 'primevue/inputnumber'
 import Select from 'primevue/select'
@@ -10,6 +11,7 @@ import ToggleSwitch from 'primevue/toggleswitch'
 import Checkbox from 'primevue/checkbox'
 import Button from 'primevue/button'
 import Message from 'primevue/message'
+import Textarea from 'primevue/textarea'
 import { useToast } from 'primevue/usetoast'
 import { useConfirm } from 'primevue/useconfirm'
 import type { ConnectionProfile } from '@/lib/bindings/ConnectionProfile'
@@ -25,6 +27,20 @@ const emit = defineEmits<{ saved: [ConnectionProfile]; deleted: []; connect: [Co
 const toast = useToast()
 const confirm = useConfirm()
 const profiles = useProfiles()
+const connections = useConnections()
+
+// ⌘S / Ctrl+S saves the form while the Connections screen is visible.
+const isMac = navigator.userAgent.includes('Mac')
+const saveHint: string = isMac ? '⌘S' : 'Ctrl+S'
+function onKey(e: KeyboardEvent) {
+  if (connections.activeTabId !== null) return
+  if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+    e.preventDefault()
+    save()
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 /** Sequel Ace style swatches. `null` = no color. */
 const SWATCHES = ['#c0392b', '#d35400', '#c9a227', '#2e8b57', '#2f6fb3', '#8e44ad', '#7f8c8d']
@@ -34,6 +50,7 @@ const password = ref('')
 const clearPassword = ref(false)
 const remember = ref(true)
 const sshSecret = ref('')
+const sentinelPassword = ref('')
 const uri = ref('')
 const tagsText = ref('')
 const diag = ref<DiagResult[] | null>(null)
@@ -58,7 +75,8 @@ watch(
   (init) => {
     p.value = init ? cloneProfile(init) : newProfile()
     password.value = ''
-    sshSecret.value = ''
+        sshSecret.value = ''
+    sentinelPassword.value = ''
     clearPassword.value = false
     uri.value = ''
     tagsText.value = p.value.tags.join(', ')
@@ -67,6 +85,26 @@ watch(
     showTls.value = p.value.tls.enabled
   },
   { immediate: true },
+)
+
+/** Multi-line text <-> list helpers for seeds, sentinels and address maps. */
+const lines = (t: string) => t.split('\n').map((l) => l.trim()).filter(Boolean)
+const seedsText = computed({ get: () => p.value.cluster.seeds.join('\n'), set: (t: string) => (p.value.cluster.seeds = lines(t)) })
+const sentinelsText = computed({ get: () => p.value.sentinel.nodes.join('\n'), set: (t: string) => (p.value.sentinel.nodes = lines(t)) })
+const addressMapText = computed({
+  get: () => p.value.cluster.address_map.map((m) => `${m.from} -> ${m.to}`).join('\n'),
+  set: (t: string) =>
+    (p.value.cluster.address_map = lines(t)
+      .map((l) => l.split(/\s*->\s*/))
+      .filter((x) => x.length === 2 && x[0] && x[1])
+      .map(([from, to]) => ({ from: from!, to: to! }))),
+})
+watch(
+  () => p.value.topology,
+  (t) => {
+    if (t !== 'standalone') p.value.ssh.enabled = false
+    if (t === 'cluster') p.value.db = 0
+  },
 )
 
 const folders = computed(() => [...new Set(profiles.items.map((s) => s.profile.folder).filter((f): f is string => !!f))].sort())
@@ -86,7 +124,9 @@ function normalized(): ConnectionProfile {
   x.ssh.key_path = nullIfEmpty(x.ssh.key_path)
   x.tags = tagsText.value.split(',').map((t) => t.trim()).filter(Boolean)
   if (password.value) x.has_password = true
-  if (sshSecret.value) x.ssh.has_secret = true
+    if (sshSecret.value) x.ssh.has_secret = true
+  if (sentinelPassword.value) x.sentinel.has_password = true
+  x.sentinel.username = nullIfEmpty(x.sentinel.username)
   return x
 }
 
@@ -108,7 +148,7 @@ async function test(trustHostKey: string | null = null) {
   diag.value = null
   error.value = null
   try {
-    diag.value = await ipc.connectionTest(normalized(), password.value || null, sshSecret.value || null, trustHostKey)
+    diag.value = await ipc.connectionTest(normalized(), password.value || null, sshSecret.value || null, trustHostKey, sentinelPassword.value || null)
     const sshErr = diag.value.find((d) => d.step === 'ssh' && d.error)?.error
     const fp = sshErr ? unknownHostFingerprint(sshErr) : null
     if (fp && !trustHostKey) {
@@ -132,12 +172,13 @@ async function save(): Promise<ConnectionProfile | null> {
   const prof = normalized()
   const pw = clearPassword.value ? '' : password.value ? password.value : null
   try {
-    const status = await ipc.profileSave(prof, pw, remember.value, sshSecret.value || null)
+    const status = await ipc.profileSave(prof, pw, remember.value, sshSecret.value || null, sentinelPassword.value || null)
     if (status?.backend === 'session' && remember.value) {
       toast.add({ severity: 'warn', summary: 'Password kept for this session only', detail: `OS credential store unavailable: ${status.os_store_error ?? 'unknown error'}`, life: 8000 })
     }
     password.value = ''
-    sshSecret.value = ''
+        sshSecret.value = ''
+    sentinelPassword.value = ''
     emit('saved', prof)
     return prof
   } catch (e) {
@@ -178,7 +219,7 @@ async function duplicate() {
       {{ isNew ? 'Enter connection details, or choose a connection on the left' : p.name }}
     </div>
     <div class="flex justify-center">
-      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :allow-empty="false" size="small" />
+      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && p.topology !== 'standalone'" :allow-empty="false" size="small" />
     </div>
 
     <div class="kh-panel grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-1.5 rounded-lg border kh-border p-4">
@@ -220,13 +261,32 @@ async function duplicate() {
         <datalist id="kh-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
       </div>
 
-      <template v-if="p.endpoint.kind === 'tcp'">
-        <span class="kh-label">Redis host</span>
+            <span class="kh-label">Topology</span>
+      <div class="flex items-center gap-2">
+        <SelectButton v-model="p.topology" :options="[{ l: 'Standalone', v: 'standalone' }, { l: 'Cluster', v: 'cluster' }, { l: 'Sentinel', v: 'sentinel' }]" option-label="l" option-value="v" :allow-empty="false" size="small" />
+        <span v-if="p.topology !== 'standalone'" class="kh-muted text-[11px]">SSH tunnels not available for {{ p.topology }}</span>
+      </div>
+
+      <template v-if="p.topology === 'sentinel'">
+        <span class="kh-label self-start pt-1">Sentinels</span>
+        <Textarea v-model="sentinelsText" rows="3" class="kh-mono text-[11.5px]" placeholder="sentinel-1:26379&#10;sentinel-2:26379&#10;sentinel-3:26379" />
+        <span class="kh-label">Master name</span>
+        <InputText v-model="p.sentinel.master_name" size="small" class="kh-mono" placeholder="mymaster" />
+        <span class="kh-label">Sentinel user</span>
+        <InputText :model-value="p.sentinel.username ?? ''" size="small" placeholder="none (or ACL user on the sentinels)" autocomplete="off" @update:model-value="p.sentinel.username = $event ?? null" />
+        <span class="kh-label">Sentinel password</span>
+        <InputText v-model="sentinelPassword" type="password" size="small" autocomplete="new-password" :placeholder="p.sentinel.has_password ? 'stored — leave empty to keep' : 'none'" />
+        <span />
+        <span class="kh-muted text-[11px]">KeyHarbor asks the sentinels for the current master and follows failovers. The user/password below are for the Redis nodes.</span>
+      </template>
+
+      <template v-if="p.endpoint.kind === 'tcp' && p.topology !== 'sentinel'">
+        <span class="kh-label">{{ p.topology === 'cluster' ? 'Seed host' : 'Redis host' }}</span>
         <InputText v-model="p.endpoint.host" size="small" class="kh-mono" />
         <span class="kh-label">Port</span>
         <InputNumber v-model="p.endpoint.port" size="small" :min="1" :max="65535" :use-grouping="false" class="w-28" />
       </template>
-      <template v-else>
+            <template v-else-if="p.endpoint.kind === 'unix'">
         <span class="kh-label">Socket path</span>
         <InputText v-model="p.endpoint.path" size="small" class="kh-mono" />
       </template>
@@ -240,8 +300,23 @@ async function duplicate() {
         <label class="flex items-center gap-1.5"><Checkbox v-model="remember" binary size="small" /> Remember in keychain</label>
         <label v-if="initial?.has_password" class="flex items-center gap-1.5"><Checkbox v-model="clearPassword" binary size="small" /> Remove stored password</label>
       </div>
-      <span class="kh-label">Database</span>
-      <InputNumber v-model="p.db" size="small" :min="0" :use-grouping="false" class="w-28" />
+            <template v-if="p.topology === 'cluster'">
+        <span class="kh-label self-start pt-1">More seeds</span>
+        <Textarea v-model="seedsText" rows="2" class="kh-mono text-[11.5px]" placeholder="redis-2:6379 (optional, one per line)" />
+        <span class="kh-label">Read replicas</span>
+        <div class="flex items-center gap-2">
+          <ToggleSwitch v-model="p.cluster.read_from_replicas" />
+          <span class="kh-muted text-[11px]">{{ p.cluster.read_from_replicas ? 'reads may be served by replicas and can lag behind' : 'all commands go to primaries' }}</span>
+        </div>
+        <span class="kh-label self-start pt-1">Address map</span>
+        <Textarea v-model="addressMapText" rows="2" class="kh-mono text-[11.5px]" placeholder="172.18.0.5:6379 -> 127.0.0.1:7001   (announced -> reachable)" />
+        <span class="kh-label">Database</span>
+        <span class="kh-muted">0 — Redis Cluster has a single database</span>
+      </template>
+      <template v-else>
+        <span class="kh-label">Database</span>
+        <InputNumber v-model="p.db" size="small" :min="0" :use-grouping="false" class="w-28" />
+      </template>
 
       <template v-if="p.ssh.enabled">
         <div class="col-span-2 my-1 border-t kh-border" />
@@ -318,7 +393,7 @@ async function duplicate() {
         <Button v-if="!isNew" icon="pi pi-clone" severity="secondary" text size="small" aria-label="Duplicate" v-tooltip.bottom="'Duplicate'" @click="duplicate" />
         <span class="flex-1" />
         <Button label="Test" icon="pi pi-bolt" severity="secondary" size="small" :loading="testing" @click="test()" />
-        <Button label="Save" severity="secondary" size="small" @click="save" />
+        <Button label="Save" severity="secondary" size="small" v-tooltip.top="saveHint" @click="save" />
         <Button label="Connect" icon="pi pi-sign-in" size="small" :loading="connecting" @click="connect" />
       </div>
     </div>

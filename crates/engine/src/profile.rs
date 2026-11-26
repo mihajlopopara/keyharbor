@@ -107,6 +107,51 @@ impl Default for SshSettings {
     }
 }
 
+/// One "announced address → reachable address" rule, e.g. a Docker-internal
+/// node IP mapped to a published port on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AddressMapping {
+    /// As the cluster announces it: `host:port`.
+    pub from: String,
+    /// Where to actually connect: `host:port`.
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct ClusterSettings {
+    /// Extra seed nodes (`host:port`) besides the profile endpoint.
+    pub seeds: Vec<String>,
+    /// Allow read-only commands to be served by replicas (may lag).
+    pub read_from_replicas: bool,
+    pub address_map: Vec<AddressMapping>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+#[ts(export)]
+pub struct SentinelSettings {
+    /// Sentinel endpoints (`host:port`, usually port 26379).
+    pub nodes: Vec<String>,
+    /// Monitored master group name (`sentinel monitor <name> …`).
+    pub master_name: String,
+    /// Sentinel ACL user; Redis data nodes use the profile's username.
+    pub username: Option<String>,
+    /// Whether a sentinel password is stored separately.
+    pub has_password: bool,
+}
+
+/// Parses `host:port` (IPv6 as `[::1]:port`).
+pub fn parse_host_port(s: &str) -> Result<(String, u16), String> {
+    let s = s.trim();
+    let (h, p) = split_host_port(s)?;
+    let p = p.ok_or_else(|| format!("'{s}' needs a port"))?;
+    if h.is_empty() {
+        return Err(format!("'{s}' needs a host"));
+    }
+    Ok((h, p))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Timeouts {
@@ -146,6 +191,10 @@ pub struct ConnectionProfile {
     /// Absent in profiles saved before SSH support; defaults to disabled.
     #[serde(default)]
     pub ssh: SshSettings,
+    #[serde(default)]
+    pub cluster: ClusterSettings,
+    #[serde(default)]
+    pub sentinel: SentinelSettings,
     pub timeouts: Timeouts,
     pub read_only: bool,
     pub environment: Environment,
@@ -174,6 +223,8 @@ impl ConnectionProfile {
                 ..Default::default()
             },
             ssh: SshSettings::default(),
+            cluster: ClusterSettings::default(),
+            sentinel: SentinelSettings::default(),
             timeouts: Timeouts::default(),
             read_only: false,
             environment: Environment::Development,
@@ -280,6 +331,8 @@ pub struct Secrets {
     pub client_key_passphrase: Option<String>,
     /// SSH password or private-key passphrase.
     pub ssh_secret: Option<String>,
+    /// Password for Sentinel nodes (separate from the data nodes).
+    pub sentinel_password: Option<String>,
     /// SHA256 fingerprint the user just confirmed for an unknown SSH host.
     pub ssh_accept_host_key: Option<String>,
 }
@@ -335,6 +388,24 @@ mod tests {
     }
 
     #[test]
+    fn host_port_parsing() {
+        assert_eq!(parse_host_port("redis-1:7000"), Ok(("redis-1".into(), 7000)));
+        assert_eq!(parse_host_port(" [::1]:26379 "), Ok(("::1".into(), 26379)));
+        assert!(parse_host_port("nohost").is_err());
+        assert!(parse_host_port(":6379").is_err());
+    }
+
+    #[test]
+    fn profiles_saved_before_cluster_support_still_load() {
+        let mut v = serde_json::to_value(ConnectionProfile::new_tcp("old", "h", 1)).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("cluster");
+        o.remove("sentinel");
+        let p: ConnectionProfile = serde_json::from_value(v).unwrap();
+        assert!(p.cluster.seeds.is_empty() && p.sentinel.nodes.is_empty());
+    }
+
+    #[test]
     fn profiles_saved_before_ssh_support_still_load() {
         let mut v = serde_json::to_value(ConnectionProfile::new_tcp("old", "h", 1)).unwrap();
         v.as_object_mut().unwrap().remove("ssh");
@@ -359,9 +430,13 @@ mod tests {
             password: Some("hunter2".into()),
             client_key_passphrase: None,
             ssh_secret: Some("ssh-hunter3".into()),
+            sentinel_password: Some("sentinel-hunter4".into()),
             ssh_accept_host_key: None,
         };
         let d = format!("{s:?}");
-        assert!(!d.contains("hunter2") && !d.contains("hunter3"), "{d}");
+        assert!(
+            !d.contains("hunter2") && !d.contains("hunter3") && !d.contains("hunter4"),
+            "{d}"
+        );
     }
 }

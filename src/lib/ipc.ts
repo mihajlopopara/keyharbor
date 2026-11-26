@@ -16,6 +16,8 @@ import type { PubSubPoll } from './bindings/PubSubPoll'
 import type { SavedScript } from './bindings/SavedScript'
 import type { Arg } from './bindings/Arg'
 import type { KeyDetails } from './bindings/KeyDetails'
+import type { NodeTarget } from './bindings/NodeTarget'
+import type { TopologyInfo } from './bindings/TopologyInfo'
 import type { LoadRequest } from './bindings/LoadRequest'
 import type { PipelineRequest } from './bindings/PipelineRequest'
 import type { PipelineResponse } from './bindings/PipelineResponse'
@@ -48,15 +50,15 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 export const ipc = {
   appInfo: () => call<AppInfo>('app_info'),
   profilesList: () => call<StoredProfile[]>('profiles_list'),
-  profileSave: (profile: ConnectionProfile, password: string | null, remember: boolean, sshSecret: string | null = null) =>
-    call<SecretStatus | null>('profile_save', { profile, password, remember, sshSecret }),
+    profileSave: (profile: ConnectionProfile, password: string | null, remember: boolean, sshSecret: string | null = null, sentinelPassword: string | null = null) =>
+    call<SecretStatus | null>('profile_save', { profile, password, remember, sshSecret, sentinelPassword }),
   profileDelete: (id: string) => call<boolean>('profile_delete', { id }),
   profileDuplicate: (id: string) => call<ConnectionProfile>('profile_duplicate', { id }),
   profileFromUri: (name: string, uri: string) => call<ParsedUri>('profile_from_uri', { name, uri }),
   profilesExport: (ids: string[]) => call<string>('profiles_export', { ids }),
   profilesImport: (json: string) => call<ConnectionProfile[]>('profiles_import', { json }),
-  connectionTest: (profile: ConnectionProfile, password: string | null, sshSecret: string | null = null, trustHostKey: string | null = null) =>
-    call<DiagResult[]>('connection_test', { profile, password, sshSecret, trustHostKey }),
+    connectionTest: (profile: ConnectionProfile, password: string | null, sshSecret: string | null = null, trustHostKey: string | null = null, sentinelPassword: string | null = null) =>
+    call<DiagResult[]>('connection_test', { profile, password, sshSecret, trustHostKey, sentinelPassword }),
   connectionOpen: (profileId: string, password: string | null, trustHostKey: string | null = null) =>
     call<SessionInfo>('connection_open', { profileId, password, trustHostKey }),
   connectionClose: (connectionId: string) => call<boolean>('connection_close', { connectionId }),
@@ -68,8 +70,11 @@ export const ipc = {
   pipeline: (req: PipelineRequest) => call<PipelineResponse>('pipeline', { req }),
   keysScan: (req: ScanRequest) => call<ScanPage>('keys_scan', { req }),
   keyLoad: (req: LoadRequest) => call<KeyDetails>('key_load', { req }),
-  consoleOpen: (connectionId: string, db: number | null) => call<ConsoleInfo>('console_open', { connectionId, db }),
-  consoleExec: (consoleId: string, requestId: string, text: string) => call<ConsoleRun>('console_exec', { consoleId, requestId, text }),
+    consoleOpen: (connectionId: string, db: number | null, node: string | null = null) => call<ConsoleInfo>('console_open', { connectionId, db, node }),
+  consoleExec: (consoleId: string, requestId: string, text: string, connectionId: string, fanOut: NodeTarget | null = null) =>
+    call<ConsoleRun>('console_exec', { consoleId, requestId, text, connectionId, fanOut }),
+  topology: (connectionId: string) => call<TopologyInfo>('topology', { connectionId }),
+  sentinelFailover: (connectionId: string) => call<string>('sentinel_failover', { connectionId }),
   consoleClose: (consoleId: string) => call<boolean>('console_close', { consoleId }),
   pubsubOpen: (connectionId: string) => call<string>('pubsub_open', { connectionId }),
   pubsubSubscribe: (pubsubId: string, channels: Arg[], patterns: Arg[], subscribe: boolean) =>
@@ -103,7 +108,9 @@ export function newProfile(): ConnectionProfile {
     db: 0,
     resp: 'resp3',
     tls: { enabled: false, verify: true, server_name: null, ca_cert_path: null, client_cert_path: null, client_key_path: null },
-    ssh: { enabled: false, host: '', port: 22, username: '', auth: 'password', key_path: null, has_secret: false },
+        ssh: { enabled: false, host: '', port: 22, username: '', auth: 'password', key_path: null, has_secret: false },
+    cluster: { seeds: [], read_from_replicas: false, address_map: [] },
+    sentinel: { nodes: [], master_name: '', username: null, has_password: false },
     timeouts: { connect_ms: 10000, command_ms: 30000, idle_ms: 0, keepalive_s: 60 },
     read_only: false,
     environment: 'development',

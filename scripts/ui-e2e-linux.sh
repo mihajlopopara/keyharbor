@@ -43,7 +43,7 @@ xdotool type --delay 50 "redis://$host:6379/2"; sleep 0.5
 xdotool mousemove 1011 161 click 1; sleep 1.5                     # Use
 xdotool mousemove 833 192 click 1; sleep 0.3; xdotool key ctrl+a
 xdotool type --delay 50 'e2e-local'; sleep 0.5
-xdotool mousemove 913 569 click 1; sleep 2                        # Save
+xdotool key ctrl+s; sleep 2                                       # Save (Ctrl+S)
 shot 2-profile-saved
 saved=$(sqlite3 "$db" "select data from profiles where data like '%e2e-local%'")
 echo "$saved" | grep -q "\"host\":\"$host\"" && echo "$saved" | grep -q '"db":2' || fail "profile not saved as expected: $saved"

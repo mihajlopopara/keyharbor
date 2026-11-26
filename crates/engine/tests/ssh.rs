@@ -101,6 +101,7 @@ async fn run(e: &Engine, c: &str, cmd: &str) -> RValue {
         db: Some(6),
         args: cmd.split(' ').map(|s| Arg::Text { text: s.into() }).collect(),
         timeout_ms: None,
+        target: None,
     })
     .await
     .unwrap()
@@ -250,7 +251,7 @@ async fn console_and_pubsub_go_through_the_tunnel_and_close_with_it() {
         .unwrap()
         .connection_id;
 
-    let con = e.console_open(&c, Some(6)).await.unwrap().console_id;
+    let con = e.console_open(&c, Some(6), None).await.unwrap().console_id;
     for cmd in ["MULTI", "PING", "EXEC"] {
         let (r, _) = e.console_exec(&con, &rid(), vec![cmd.as_bytes().to_vec()], None).await;
         r.unwrap();
@@ -285,6 +286,7 @@ async fn console_and_pubsub_go_through_the_tunnel_and_close_with_it() {
             db: None,
             args: vec![Arg::Text { text: "PING".into() }],
             timeout_ms: None,
+            target: None,
         })
         .await
         .unwrap_err();

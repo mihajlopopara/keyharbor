@@ -149,7 +149,8 @@ const active = computed(() => connections.active)
     <footer class="kh-toolbar kh-muted flex h-[22px] shrink-0 items-center gap-3 border-t px-2 text-[10.5px]" role="status">
       <template v-if="active">
         <span class="font-semibold" :style="{ color: connectionColor(active.profile) ?? 'var(--kh-text)' }">{{ active.profile.name }}</span>
-        <span class="kh-mono">{{ active.profile.endpoint.kind === 'tcp' ? `${active.profile.endpoint.host}:${active.profile.endpoint.port}` : active.profile.endpoint.path }}</span>
+        <span v-if="active.profile.topology === 'sentinel'" class="kh-mono">sentinel “{{ active.profile.sentinel.master_name }}” (current master: Topology tab)</span>
+        <span v-else class="kh-mono">{{ active.profile.endpoint.kind === 'tcp' ? `${active.profile.endpoint.host}:${active.profile.endpoint.port}` : active.profile.endpoint.path }}{{ active.profile.topology === 'cluster' ? ' (seed)' : '' }}</span>
         <span v-if="active.profile.ssh.enabled">via SSH {{ active.profile.ssh.host }}</span>
         <span>db {{ active.db }}</span>
         <span>{{ active.session.server.server_name ?? 'redis' }} {{ active.session.server.version ?? '?' }}</span>

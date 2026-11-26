@@ -162,6 +162,8 @@ fn from_push(info: &PushInfo) -> Option<PubSubMessage> {
 pub(crate) struct PubSubSession {
     connection_id: String,
     profile: ConnectionProfile,
+    /// Direct (non-Sentinel) endpoint: standalone server or one cluster node.
+    direct: ConnectionProfile,
     secrets: Secrets,
     tunnel: Option<std::net::SocketAddr>,
     db: u32,
@@ -180,7 +182,13 @@ pub(crate) struct PubSubs {
 
 impl PubSubSession {
     async fn connect(&self) -> EngineResult<MultiplexedConnection> {
-        let mut profile = self.profile.clone();
+        // Sentinel: always connect to the master as of now (follows failovers).
+        let mut profile = if self.profile.topology == crate::profile::Topology::Sentinel {
+            let (h, p) = crate::topology::resolve_master(&self.profile, &self.secrets).await?;
+            crate::topology::with_endpoint(&self.profile, &h, p)
+        } else {
+            self.direct.clone()
+        };
         profile.resp = Resp::Resp3; // push messages need RESP3 (Redis 6+)
         let built = build_client(&profile, &self.secrets, self.db, self.tunnel)?;
         let buf = self.buf.clone();
@@ -223,10 +231,16 @@ impl PubSubSession {
 impl Engine {
     pub async fn pubsub_open(&self, connection_id: &str, db: Option<u32>) -> EngineResult<String> {
         let (profile, secrets, conn_closed, tunnel) = self.connection_parts(connection_id)?;
+        let direct = if profile.topology == crate::profile::Topology::Sentinel {
+            profile.clone()
+        } else {
+            self.direct_profile(connection_id, None).await?
+        };
         let db = db.unwrap_or(profile.db);
         let session = Arc::new(PubSubSession {
             connection_id: connection_id.to_string(),
             profile,
+            direct,
             secrets,
             tunnel,
             db,

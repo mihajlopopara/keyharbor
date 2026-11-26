@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sentinel-failover"
+description = "Enables the sentinel_failover command without any pre-configured scope."
+commands.allow = ["sentinel_failover"]
+
+[[permission]]
+identifier = "deny-sentinel-failover"
+description = "Denies the sentinel_failover command without any pre-configured scope."
+commands.deny = ["sentinel_failover"]

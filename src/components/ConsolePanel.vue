@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // Console on its own isolated session: MULTI/EXEC, WATCH, SELECT and blocking
 // commands work here without affecting the key browser or other tabs.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Select from 'primevue/select'
 import type { ConsoleItem } from '@/lib/bindings/ConsoleItem'
 import type { ConsoleInfo } from '@/lib/bindings/ConsoleInfo'
 import type { EngineError } from '@/lib/bindings/EngineError'
+import type { NodeTarget } from '@/lib/bindings/NodeTarget'
 import { ipc } from '@/lib/ipc'
 import { FALLBACK_COMMANDS } from '@/lib/redisCommands'
 import type { OpenTab } from '@/stores/connections'
@@ -36,12 +37,46 @@ const history = ref<string[]>([])
 const isMac = navigator.userAgent.includes('Mac')
 const editor = ref<InstanceType<typeof CodeEditor> | null>(null)
 
-onMounted(async () => {
+// Cluster: where commands run. 'auto' routes by key; a node pins this console
+// to that node (own connection: MULTI/WATCH/blocking work there).
+const isCluster = computed(() => props.tab.profile.topology === 'cluster')
+const target = ref<string>('auto')
+const nodeOptions = ref<{ label: string; value: string }[]>([])
+const targetOptions = computed(() => [
+  { label: 'Auto — route by key', value: 'auto' },
+  { label: 'All primaries (per node)', value: 'all_primaries' },
+  { label: 'All nodes (per node)', value: 'all_nodes' },
+  ...nodeOptions.value,
+])
+async function loadNodes() {
+  if (!isCluster.value) return
   try {
-    info.value = await ipc.consoleOpen(props.tab.session.connection_id, props.tab.db)
+    const t = await ipc.topology(props.tab.session.connection_id)
+    if (t.kind === 'cluster') {
+      nodeOptions.value = t.nodes.map((n) => ({ label: `${n.address} · ${n.role}${n.slots.length ? ' · ' + n.slots.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(',') : ''}`, value: `node:${n.address}` }))
+    }
+  } catch {
+    /* topology unavailable: Auto and fan-out still work */
+  }
+}
+async function openConsole() {
+  if (info.value) await ipc.consoleClose(info.value.console_id).catch(() => undefined)
+  const node = target.value.startsWith('node:') ? target.value.slice(5) : null
+  try {
+    info.value = await ipc.consoleOpen(props.tab.session.connection_id, props.tab.db, node)
+    openError.value = null
   } catch (e) {
     openError.value = e as EngineError
   }
+}
+watch(target, openConsole)
+const fanOut = computed<NodeTarget | null>(() =>
+  target.value === 'all_primaries' ? { kind: 'all_primaries' } : target.value === 'all_nodes' ? { kind: 'all_nodes' } : null,
+)
+
+onMounted(async () => {
+    await openConsole()
+  loadNodes()
   // Server command list for autocomplete (Redis 7+: COMMAND LIST). Fallback stays otherwise.
   try {
     const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'COMMAND' }, { text: 'LIST' }], timeout_ms: 5000 })
@@ -69,7 +104,7 @@ async function run() {
   running.value = entry
   if (!SECRET_LINE.test(src)) history.value = [src, ...history.value.filter((h) => h !== src)].slice(0, 100)
   try {
-    const res = await ipc.consoleExec(info.value.console_id, entry.id, src)
+    const res = await ipc.consoleExec(info.value.console_id, entry.id, src, props.tab.session.connection_id, fanOut.value)
     entry.items = res.items
     info.value = res.info
   } catch (e) {
@@ -102,10 +137,14 @@ const historyOptions = computed(() => history.value.map((h) => ({ label: h.split
         :disabled="!history.length"
         @update:model-value="(v: string) => { text = v; editor?.focus() }"
       />
-      <Button icon="pi pi-eraser" text size="small" aria-label="Clear results" v-tooltip.bottom="'Clear results'" :disabled="!entries.length" @click="entries = []" />
+            <Button icon="pi pi-eraser" text size="small" aria-label="Clear results" v-tooltip.bottom="'Clear results'" :disabled="!entries.length" @click="entries = []" />
+      <template v-if="isCluster">
+        <span class="kh-muted ml-2 text-[11px]">Target</span>
+        <Select v-model="target" :options="targetOptions" option-label="label" option-value="value" size="small" class="w-72" aria-label="Cluster target" @show="loadNodes" />
+      </template>
       <span class="flex-1" />
       <span v-if="info?.in_multi" class="rounded bg-amber-500 px-1.5 text-[10px] font-bold text-white">MULTI — queuing</span>
-      <span class="kh-muted text-[11px]">session db {{ info?.db ?? '…' }} · {{ isMac ? '⌘' : 'Ctrl' }}+Enter runs</span>
+      <span class="kh-muted text-[11px]">{{ isCluster ? (info?.node ? `pinned to ${info.node}` : fanOut ? 'fan-out: one result per node' : 'routed by key') : `session db ${info?.db ?? '…'}` }} · {{ isMac ? '⌘' : 'Ctrl' }}+Enter runs</span>
     </div>
     <ErrorBox v-if="openError" :error="openError" class="m-2" />
     <div class="min-h-0 flex-1">
@@ -124,7 +163,7 @@ const historyOptions = computed(() => history.value.map((h) => ({ label: h.split
         <template #second>
           <div class="h-full overflow-y-auto p-2">
             <p v-if="!entries.length" class="kh-muted p-4 text-center">
-              Results appear here. This console has its own session: MULTI/EXEC, WATCH and SELECT only affect this tab.
+              {{ isCluster ? 'Results appear here. Commands are routed by key; pick a node as target for MULTI/EXEC, WATCH or blocking commands, or "All primaries" for per-node results.' : 'Results appear here. This console has its own session: MULTI/EXEC, WATCH and SELECT only affect this tab.' }}
             </p>
             <section v-for="e in entries" :key="e.id" class="kh-panel mb-2 overflow-hidden rounded-md border kh-border" :aria-busy="e.running">
               <header class="kh-toolbar flex items-center gap-2 border-b px-2 py-0.5 text-[10.5px]">

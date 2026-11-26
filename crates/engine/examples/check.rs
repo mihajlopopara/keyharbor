@@ -52,6 +52,7 @@ async fn main() {
                 db: None,
                 args: cmd.iter().map(|a| Arg::Text { text: (*a).into() }).collect(),
                 timeout_ms: None,
+                target: None,
             })
             .await;
         match r {

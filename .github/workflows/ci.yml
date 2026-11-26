@@ -14,39 +14,28 @@ env:
 
 jobs:
   engine:
-    name: Rust engine + storage (real Redis)
+    name: Rust engine + storage (real Redis, TLS, SSH, Cluster, Sentinel)
     runs-on: ubuntu-24.04
-    env:
-      KH_REQUIRE_INTEGRATION: "1"
-      KH_TEST_REDIS_URL: redis://127.0.0.1:16379
-      KH_TEST_REDIS_ACL_URL: redis://kh:kh-secret@127.0.0.1:16380
-      KH_TEST_REDIS6_URL: redis://127.0.0.1:16381
-      KH_TEST_TLS_HOST: 127.0.0.1
-      KH_TEST_TLS_PORT: "16390"
-      KH_TEST_MTLS_PORT: "16391"
-      KH_TEST_SSH_HOST: 127.0.0.1
-      KH_TEST_SSH_PORT: "16322"
-      KH_TEST_SSH_TARGET: redis-standalone
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
-        with: { toolchain: "${{ env.RUST_VERSION }}", components: "clippy, rustfmt" }
-      - uses: Swatinem/rust-cache@v2
-      - name: System deps
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
-      - name: Redis fixtures
+      - name: Toolchain image and fixtures
         run: |
-          scripts/gen-test-certs.sh
-          echo "KH_TEST_TLS_DIR=$PWD/docker/tls" >> "$GITHUB_ENV"
-          echo "KH_TEST_SSH_KEYS=$PWD/docker/ssh" >> "$GITHUB_ENV"
-          docker compose up -d --wait --build redis-standalone redis-acl redis6 redis-tls redis-ssh
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p kh-engine -p kh-storage --all-targets -- -D warnings
-      - run: cargo test -p kh-engine -p kh-storage
-      - name: TypeScript bindings are up to date
+          docker compose build dev redis-ssh
+          docker compose run --rm -T dev scripts/gen-test-certs.sh
+      # Runs inside the dev container so Cluster/Sentinel hostnames resolve on
+      # the fixtures' network, exactly like local development.
+      - name: Format, lint, test (KH_REQUIRE_INTEGRATION=1 — nothing may be skipped)
+        env:
+          KH_REQUIRE_INTEGRATION: "1"
         run: |
-          cargo test -p kh-engine -p kh-storage export_bindings
-          git diff --exit-code -- src/lib/bindings
+          scripts/dev.sh bash -c '
+            set -e
+            cargo fmt --all --check
+            cargo clippy -p kh-engine -p kh-storage --all-targets -- -D warnings
+            cargo test -p kh-engine -p kh-storage
+            cargo test -p kh-engine -p kh-storage export_bindings
+            git -c safe.directory=/work diff --exit-code -- src/lib/bindings
+          '
 
   frontend:
     name: Frontend typecheck + tests

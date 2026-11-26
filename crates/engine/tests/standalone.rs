@@ -58,6 +58,7 @@ async fn run(e: &Engine, conn: &str, db: Option<u32>, args: Vec<Arg>) -> EngineR
         db,
         args,
         timeout_ms: None,
+        target: None,
     })
     .await
 }
@@ -376,6 +377,7 @@ async fn cancel_blocking_command_releases_connection() {
             db: None,
             args: vec![text("BLPOP"), text(&q2), text("0")],
             timeout_ms: None,
+            target: None,
         })
         .await
     });
@@ -419,6 +421,7 @@ async fn read_timeout_is_timeout_not_unknown() {
                 .map(|s| text(s))
                 .collect(),
             timeout_ms: Some(200),
+            target: None,
         })
         .await
         .unwrap_err();

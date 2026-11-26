@@ -2,6 +2,10 @@
 
 export type ConsoleInfo = { console_id: string, 
 /**
+ * Cluster: the node this console is pinned to (`None` = route by key).
+ */
+node: string | null, 
+/**
  * Database this console session currently uses (changes with SELECT).
  */
 db: number, 

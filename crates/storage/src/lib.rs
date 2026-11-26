@@ -336,6 +336,7 @@ pub enum SecretKind {
     ClientKeyPassphrase,
     SshPassword,
     SshKeyPassphrase,
+    SentinelPassword,
 }
 
 impl SecretKind {
@@ -345,6 +346,7 @@ impl SecretKind {
             SecretKind::ClientKeyPassphrase => "tls-key-passphrase",
             SecretKind::SshPassword => "ssh-password",
             SecretKind::SshKeyPassphrase => "ssh-key-passphrase",
+            SecretKind::SentinelPassword => "sentinel-password",
         }
     }
 }
@@ -470,6 +472,7 @@ impl SecretStore {
             SecretKind::ClientKeyPassphrase,
             SecretKind::SshPassword,
             SecretKind::SshKeyPassphrase,
+            SecretKind::SentinelPassword,
         ] {
             let acc = Self::account(profile_id, kind);
             self.session.lock().unwrap().remove(&acc);

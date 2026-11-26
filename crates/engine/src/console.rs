@@ -22,6 +22,8 @@ use crate::value::{approx_size, convert};
 #[ts(export)]
 pub struct ConsoleInfo {
     pub console_id: String,
+    /// Cluster: the node this console is pinned to (`None` = route by key).
+    pub node: Option<String>,
     /// Database this console session currently uses (changes with SELECT).
     pub db: u32,
     /// Inside MULTI: commands are queued until EXEC/DISCARD.
@@ -32,6 +34,7 @@ pub struct ConsoleInfo {
 
 pub(crate) struct ConsoleSession {
     connection_id: String,
+    node: Option<String>,
     conn: tokio::sync::Mutex<Option<MultiplexedConnection>>,
     db: AtomicU32,
     in_multi: AtomicBool,
@@ -56,11 +59,26 @@ fn refused(name: &str) -> Option<&'static str> {
 }
 
 impl Engine {
-    pub async fn console_open(&self, connection_id: &str, db: Option<u32>) -> EngineResult<ConsoleInfo> {
+    /// `node`: Cluster only — pin the console to one node (its own connection,
+    /// so MULTI/WATCH and blocking commands work). `None` routes by key.
+    pub async fn console_open(
+        &self,
+        connection_id: &str,
+        db: Option<u32>,
+        node: Option<String>,
+    ) -> EngineResult<ConsoleInfo> {
         let (profile, _, _, _) = self.connection_parts(connection_id)?;
-        let db = db.unwrap_or(profile.db);
+        let is_cluster = profile.topology == crate::profile::Topology::Cluster;
+        if node.is_some() && !is_cluster {
+            return Err(EngineError::new(
+                ErrorKind::InvalidInput,
+                "node targets apply to Redis Cluster connections only",
+            ));
+        }
+        let db = if is_cluster { 0 } else { db.unwrap_or(profile.db) };
         let session = Arc::new(ConsoleSession {
             connection_id: connection_id.to_string(),
+            node: node.clone(),
             conn: tokio::sync::Mutex::new(None),
             db: AtomicU32::new(db),
             in_multi: AtomicBool::new(false),
@@ -69,6 +87,7 @@ impl Engine {
         self.consoles.map.write().unwrap().insert(id.clone(), session);
         Ok(ConsoleInfo {
             console_id: id,
+            node,
             db,
             in_multi: false,
             reset: false,
@@ -102,6 +121,7 @@ impl Engine {
         let c = self.console(console_id)?;
         Ok(ConsoleInfo {
             console_id: console_id.into(),
+            node: c.node.clone(),
             db: c.db.load(Ordering::SeqCst),
             in_multi: c.in_multi.load(Ordering::SeqCst),
             reset: false,
@@ -142,6 +162,21 @@ impl Engine {
         args: Vec<Vec<u8>>,
         timeout_ms: Option<u32>,
     ) -> (EngineResult<ExecResponse>, bool) {
+        if console.node.is_none() && self.cluster_conn(&console.connection_id).ok().flatten().is_some() {
+            // Cluster console without a pinned node: route by key on the shared cluster connection.
+            let r = self
+                .exec_bytes(
+                    request_id,
+                    &console.connection_id,
+                    Some(0),
+                    args,
+                    timeout_ms,
+                    None,
+                    &crate::topology::NodeTarget::Auto,
+                )
+                .await;
+            return (r, false);
+        }
         let (profile, secrets, closed, tunnel) = match self.connection_parts(&console.connection_id) {
             Ok(p) => p,
             Err(e) => return (Err(e), false),
@@ -175,7 +210,14 @@ impl Engine {
         let mut reset = false;
         if guard.is_none() {
             let db = console.db.load(Ordering::SeqCst);
-            let built = match build_client(&profile, &secrets, db, tunnel) {
+            let direct = match self
+                .direct_profile(&console.connection_id, console.node.as_deref())
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => return (Err(e), false),
+            };
+            let built = match build_client(&direct, &secrets, db, tunnel) {
                 Ok(b) => b,
                 Err(e) => return (Err(e), false),
             };

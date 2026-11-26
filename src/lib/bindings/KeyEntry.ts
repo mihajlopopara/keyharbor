@@ -9,4 +9,8 @@ key_type: string | null,
 /**
  * Milliseconds; -1 = no expiry, -2 = key no longer exists.
  */
-ttl_ms: number, };
+ttl_ms: number, 
+/**
+ * Cluster: node that returned the key.
+ */
+node: string | null, };

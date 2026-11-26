@@ -11,6 +11,7 @@ use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
 use kh_engine::manager::{ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
 use kh_engine::profile::{ConnectionProfile, Secrets};
 use kh_engine::pubsub::PubSubPoll;
+use kh_engine::topology::{NodeTarget, TopologyInfo};
 use kh_engine::value::Arg;
 use kh_engine::{Engine, EngineError, ErrorKind};
 use kh_storage::{SavedScript, SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
@@ -117,10 +118,15 @@ async fn profile_save(
     password: Option<String>,
     remember: bool,
     ssh_secret: Option<String>,
+    sentinel_password: Option<String>,
 ) -> CmdResult<Option<SecretStatus>> {
     require_main(&window)?;
     state
         .blocking(move |s, k| {
+            if let Some(sec) = sentinel_password.as_deref().filter(|x| !x.is_empty()) {
+                k.set(&profile.id, SecretKind::SentinelPassword, sec, remember);
+                profile.sentinel.has_password = true;
+            }
             if let Some(sec) = ssh_secret.as_deref().filter(|x| !x.is_empty()) {
                 let kind = match profile.ssh.auth {
                     kh_engine::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
@@ -228,7 +234,8 @@ async fn secrets_for(
         _ => SecretKind::SshPassword,
     };
     let need_ssh = profile.ssh.enabled && override_ssh.is_none() && profile.ssh.has_secret;
-    let (stored_pw, stored_ssh) = state
+    let need_sentinel = profile.topology == kh_engine::profile::Topology::Sentinel && profile.sentinel.has_password;
+    let (stored_pw, stored_ssh, stored_sentinel) = state
         .blocking(move |_, k| {
             let pw = if need_pw {
                 k.get(&id, SecretKind::Password).map_err(storage_err)?
@@ -240,7 +247,12 @@ async fn secrets_for(
             } else {
                 None
             };
-            Ok((pw, ssh))
+            let sen = if need_sentinel {
+                k.get(&id, SecretKind::SentinelPassword).map_err(storage_err)?
+            } else {
+                None
+            };
+            Ok((pw, ssh, sen))
         })
         .await?;
     if need_pw && stored_pw.is_none() {
@@ -252,6 +264,7 @@ async fn secrets_for(
     Ok(Secrets {
         password: override_pw.or(stored_pw),
         ssh_secret: override_ssh.or(stored_ssh),
+        sentinel_password: stored_sentinel,
         ssh_accept_host_key: trust_host_key,
         ..Default::default()
     })
@@ -265,9 +278,16 @@ async fn connection_test(
     password: Option<String>,
     ssh_secret: Option<String>,
     trust_host_key: Option<String>,
+    sentinel_password: Option<String>,
 ) -> CmdResult<Vec<DiagResult>> {
     require_main(&window)?;
-    let secrets = secrets_for(&state, &profile, password, ssh_secret, trust_host_key).await?;
+    let mut secrets = secrets_for(&state, &profile, password, ssh_secret, trust_host_key).await?;
+    if let Some(sp) = sentinel_password.filter(|x| !x.is_empty()) {
+        secrets.sentinel_password = Some(sp);
+    }
+    if profile.topology != kh_engine::profile::Topology::Standalone {
+        return Ok(state.engine.diagnose_topology(profile, secrets).await);
+    }
     Ok(diagnose(&profile, &secrets, &state.engine.known_hosts()).await)
 }
 
@@ -423,9 +443,10 @@ async fn console_open(
     state: State<'_, AppState>,
     connection_id: String,
     db: Option<u32>,
+    node: Option<String>,
 ) -> CmdResult<ConsoleInfo> {
     state.check_owner(&window, &connection_id)?;
-    let info = state.engine.console_open(&connection_id, db).await?;
+    let info = state.engine.console_open(&connection_id, db, node).await?;
     own(&state, &window, &info.console_id);
     Ok(info)
 }
@@ -454,16 +475,40 @@ async fn console_exec(
     console_id: String,
     request_id: String,
     text: String,
+    connection_id: String,
+    fan_out: Option<NodeTarget>,
 ) -> CmdResult<ConsoleRun> {
     state.check_owner(&window, &console_id)?;
+    state.check_owner(&window, &connection_id)?;
     let cmds = kh_engine::parser::parse(&text).map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))?;
     let mut items = Vec::with_capacity(cmds.len());
     for (i, args) in cmds.into_iter().enumerate() {
         let command = kh_engine::activity::redact(&args);
-        let (r, reset) = state
-            .engine
-            .console_exec(&console_id, &format!("{request_id}#{i}"), args, None)
-            .await;
+        // Cluster fan-out (all primaries / all nodes) runs on the shared cluster
+        // connection with results per node; everything else on the console session.
+        let (r, reset) = match &fan_out {
+            Some(t @ (NodeTarget::AllPrimaries | NodeTarget::AllNodes)) => (
+                state
+                    .engine
+                    .exec_bytes(
+                        &format!("{request_id}#{i}"),
+                        &connection_id,
+                        Some(0),
+                        args,
+                        None,
+                        None,
+                        t,
+                    )
+                    .await,
+                false,
+            ),
+            _ => {
+                state
+                    .engine
+                    .console_exec(&console_id, &format!("{request_id}#{i}"), args, None)
+                    .await
+            }
+        };
         let stop = matches!(&r, Err(e) if matches!(e.kind, ErrorKind::OutcomeUnknown | ErrorKind::Network | ErrorKind::NotConnected | ErrorKind::Cancelled | ErrorKind::Timeout));
         items.push(ConsoleItem {
             command,
@@ -539,6 +584,22 @@ fn pubsub_close(window: WebviewWindow, state: State<'_, AppState>, pubsub_id: St
     state.check_owner(&window, &pubsub_id)?;
     state.owners.lock().unwrap().remove(&pubsub_id);
     Ok(state.engine.pubsub_close(&pubsub_id))
+}
+
+#[tauri::command]
+async fn topology(window: WebviewWindow, state: State<'_, AppState>, connection_id: String) -> CmdResult<TopologyInfo> {
+    state.check_owner(&window, &connection_id)?;
+    state.engine.topology(&connection_id).await
+}
+
+#[tauri::command]
+async fn sentinel_failover(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<String> {
+    state.check_owner(&window, &connection_id)?;
+    state.engine.sentinel_failover(&connection_id).await
 }
 
 #[tauri::command]
@@ -643,6 +704,8 @@ pub fn run() {
             pubsub_poll,
             pubsub_close,
             activity_since,
+            topology,
+            sentinel_failover,
             scripts_list,
             script_save,
             script_delete,

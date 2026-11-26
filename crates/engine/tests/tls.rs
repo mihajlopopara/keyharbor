@@ -55,6 +55,7 @@ async fn ping(e: &Engine, p: ConnectionProfile) -> Result<(), kh_engine::EngineE
         db: None,
         args: vec![Arg::Text { text: "PING".into() }],
         timeout_ms: None,
+        target: None,
     })
     .await
     .map(|_| ())

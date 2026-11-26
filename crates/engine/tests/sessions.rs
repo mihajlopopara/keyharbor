@@ -46,6 +46,7 @@ async fn shared(e: &Engine, c: &str, db: u32, cmd: &str) -> RValue {
         db: Some(db),
         args: cmd.split(' ').map(|s| Arg::Text { text: s.into() }).collect(),
         timeout_ms: None,
+        target: None,
     })
     .await
     .unwrap()
@@ -59,7 +60,7 @@ async fn console_transactions_select_and_watch() {
     }
     let e = Engine::new();
     let c = connect(&e, false).await;
-    let con = e.console_open(&c, Some(4)).await.unwrap().console_id;
+    let con = e.console_open(&c, Some(4), None).await.unwrap().console_id;
     let k = format!("kh:test:console:{}", rid());
     let run = |cmd: String| {
         let (e, con) = (&e, con.clone());
@@ -119,7 +120,7 @@ async fn console_blocking_cancel_resets_session() {
     }
     let e = Arc::new(Engine::new());
     let c = connect(&e, false).await;
-    let con = e.console_open(&c, Some(4)).await.unwrap().console_id;
+    let con = e.console_open(&c, Some(4), None).await.unwrap().console_id;
     let id = rid();
     let (e2, con2, id2) = (e.clone(), con.clone(), id.clone());
     let q = format!("kh:test:cq:{}", rid());
@@ -141,7 +142,7 @@ async fn console_respects_read_only_mode() {
     }
     let e = Engine::new();
     let c = connect(&e, true).await;
-    let con = e.console_open(&c, None).await.unwrap().console_id;
+    let con = e.console_open(&c, None, None).await.unwrap().console_id;
     let (r, _) = e.console_exec(&con, &rid(), args("SET a b"), None).await;
     assert_eq!(r.unwrap_err().kind, ErrorKind::ReadOnlyMode);
     let (r, _) = e.console_exec(&con, &rid(), args("GET a"), None).await;
@@ -189,6 +190,7 @@ async fn pubsub_subscribe_publish_pattern_and_reconnect() {
             Arg::Bytes { b64: "AP8=".into() },
         ],
         timeout_ms: None,
+        target: None,
     })
     .await
     .unwrap();
@@ -238,6 +240,7 @@ async fn activity_log_records_and_redacts() {
                 .map(|s| Arg::Text { text: (*s).into() })
                 .collect(),
             timeout_ms: None,
+            target: None,
         })
         .await
         .unwrap_err();

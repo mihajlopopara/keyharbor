@@ -4,7 +4,7 @@ import { ipc } from '@/lib/ipc'
 import type { SessionInfo } from '@/lib/bindings/SessionInfo'
 import type { ConnectionProfile } from '@/lib/bindings/ConnectionProfile'
 
-export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log'
+export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log' | 'topology'
 
 export interface OpenTab {
   tabId: string
@@ -23,7 +23,7 @@ export const useConnections = defineStore('connections', () => {
 
   async function open(profile: ConnectionProfile, password: string | null, trustHostKey: string | null = null) {
     const session = await ipc.connectionOpen(profile.id, password, trustHostKey)
-    const tab: OpenTab = { tabId: crypto.randomUUID(), session, profile, db: profile.db, view: 'keys' }
+    const tab: OpenTab = { tabId: crypto.randomUUID(), session, profile, db: profile.topology === 'cluster' ? 0 : profile.db, view: 'keys' }
     tabs.value.push(tab)
     activeTabId.value = tab.tabId
     return tab

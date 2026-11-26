@@ -30,6 +30,8 @@
     "allow-pubsub-poll",
     "allow-pubsub-close",
     "allow-activity-since",
+    "allow-topology",
+    "allow-sentinel-failover",
     "allow-scripts-list",
     "allow-script-save",
     "allow-script-delete",

@@ -16,6 +16,7 @@ import ConsolePanel from './ConsolePanel.vue'
 import LuaPanel from './LuaPanel.vue'
 import PubSubPanel from './PubSubPanel.vue'
 import LogPanel from './LogPanel.vue'
+import TopologyPanel from './TopologyPanel.vue'
 
 const props = defineProps<{ tab: OpenTab; visible: boolean }>()
 const toast = useToast()
@@ -25,7 +26,8 @@ const views: { id: WorkspaceView; label: string; icon: string }[] = [
   { id: 'console', label: 'Console', icon: 'pi pi-code' },
   { id: 'lua', label: 'Lua', icon: 'pi pi-file-edit' },
   { id: 'pubsub', label: 'Pub/Sub', icon: 'pi pi-bell' },
-  { id: 'log', label: 'Log', icon: 'pi pi-list' },
+    { id: 'log', label: 'Log', icon: 'pi pi-list' },
+  { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap' },
 ]
 // Panels are created on first visit and then kept alive.
 const visited = ref(new Set<WorkspaceView>(['keys']))
@@ -54,6 +56,15 @@ const isProd = computed(() => props.tab.profile.environment === 'production')
 // Databases with key counts from INFO keyspace.
 const dbCounts = ref<Record<number, number>>({})
 async function loadKeyspace() {
+  if (isCluster.value) {
+    try {
+      const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'DBSIZE' }], timeout_ms: 5000, target: { kind: 'all_primaries' } })
+      if (r.value.t === 'map') dbCounts.value = { 0: r.value.entries.reduce((n, [, v]) => n + (v.t === 'int' ? Number(v.v) : 0), 0) }
+    } catch {
+      /* counts are optional */
+    }
+    return
+  }
   try {
     const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'INFO' }, { text: 'keyspace' }], timeout_ms: 5000 })
     const text = r.value.t === 'bulk' ? atob(r.value.v.b64) : r.value.t === 'verbatim' ? r.value.text : ''
@@ -65,7 +76,9 @@ async function loadKeyspace() {
   }
 }
 onMounted(loadKeyspace)
+const isCluster = computed(() => props.tab.profile.topology === 'cluster')
 const dbOptions = computed(() => {
+  if (isCluster.value) return [{ value: 0, label: 'db0 (cluster)' }]
   const n = props.tab.session.server.databases ?? Math.max(16, ...Object.keys(dbCounts.value).map((k) => Number(k) + 1))
   return Array.from({ length: n }, (_, i) => ({ value: i, label: dbCounts.value[i] ? `db${i} · ${dbCounts.value[i]!.toLocaleString()} keys` : `db${i}` }))
 })
@@ -133,7 +146,8 @@ function onDbChange() {
         </button>
       </nav>
       <span class="flex-1" />
-      <Select v-model="tab.db" :options="dbOptions" option-label="label" option-value="value" size="small" class="w-44" aria-label="Database" @change="onDbChange" @show="loadKeyspace" />
+      <span v-if="tab.profile.topology !== 'standalone'" class="rounded border px-1.5 text-[9.5px] font-bold uppercase kh-border">{{ tab.profile.topology }}</span>
+      <Select v-model="tab.db" :options="dbOptions" option-label="label" option-value="value" size="small" class="w-44" aria-label="Database" :disabled="isCluster" @change="onDbChange" @show="loadKeyspace" />
     </div>
     <div v-if="isProd && !tab.session.read_only" class="shrink-0 py-0.5 text-center text-[10.5px] font-bold tracking-wide text-white" style="background: var(--kh-env-prod)" role="status">
       PRODUCTION — changes affect live data · every write asks for confirmation
@@ -157,7 +171,8 @@ function onDbChange() {
       <div v-if="visited.has('console')" v-show="tab.view === 'console'" class="h-full"><ConsolePanel :tab="tab" /></div>
       <div v-if="visited.has('lua')" v-show="tab.view === 'lua'" class="h-full"><LuaPanel :tab="tab" /></div>
       <div v-if="visited.has('pubsub')" v-show="tab.view === 'pubsub'" class="h-full"><PubSubPanel :tab="tab" :active="visible && tab.view === 'pubsub'" /></div>
-      <div v-if="visited.has('log')" v-show="tab.view === 'log'" class="h-full"><LogPanel :tab="tab" :active="visible && tab.view === 'log'" /></div>
+            <div v-if="visited.has('log')" v-show="tab.view === 'log'" class="h-full"><LogPanel :tab="tab" :active="visible && tab.view === 'log'" /></div>
+      <div v-if="visited.has('topology')" v-show="tab.view === 'topology'" class="h-full"><TopologyPanel :tab="tab" :active="visible && tab.view === 'topology'" /></div>
     </div>
   </div>
 </template>

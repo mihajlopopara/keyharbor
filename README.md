@@ -4,11 +4,13 @@
 
 Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works directly against Redis — no account, cloud service or internet needed.
 
-**Status:** early development, usable for day-to-day work on standalone Redis: key browser with editors for every core type, console with its own session (MULTI/WATCH/SELECT), Lua with a saved-script library, Pub/Sub, an activity log, TLS/mTLS and SSH tunnels. Cluster, Sentinel, dashboard, admin and transfer are not done yet. See [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
+**Status:** early development, usable for day-to-day work on standalone Redis: key browser with editors for every core type, console with its own session (MULTI/WATCH/SELECT), Lua with a saved-script library, Pub/Sub, an activity log, TLS/mTLS and SSH tunnels. Redis Cluster and Sentinel are supported (routing, failover, topology view). Dashboard, admin screens and data transfer are not done yet. See [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
 
 ### Using it
 - **Connections:** group them (type a group name or drag a connection onto a group), pick a color, and set the environment. Production gets a red banner and confirms every write. SSH: switch the form to *SSH*; the first connection shows the server's fingerprint for you to confirm.
-- **Views per connection:** Keys · Console · Lua · Pub/Sub · Log — switch with ⌘1–⌘5 (Ctrl+1–5 on Windows/Linux). ⌘/Ctrl+Enter runs the console or Lua script.
+- **Views per connection:** Keys · Console · Lua · Pub/Sub · Log · Topology — switch with ⌘1–⌘6 (Ctrl+1–6 on Windows/Linux). ⌘/Ctrl+Enter runs the console or Lua script; ⌘/Ctrl+S saves the connection form.
+- **Cluster:** set Topology to *Cluster* and give one or more seed nodes. Keys are routed by hash slot; in the console choose a node, *All primaries* or *All nodes* for keyless commands (results per node), or pin the console to a node for MULTI/EXEC. If the cluster announces internal addresses (Docker/k8s), add an address map like `172.18.0.5:6379 -> 127.0.0.1:7001`.
+- **Sentinel:** set Topology to *Sentinel*, list the sentinels and the master name. KeyHarbor follows failovers automatically; the Topology tab shows master, replicas and sentinels and can start a failover.
 - **Console:** commands are uppercased as you type (keys and values are never changed); wildcards like `KEYS user:*` work. Each console has its own connection, so `SELECT`, `MULTI`/`EXEC` and `WATCH` only affect that tab.
 
 ## Download
@@ -23,7 +25,7 @@ Latest installers for macOS, Windows and Linux: **[Releases → latest](https://
 | `crates/storage` (`kh-storage`) | SQLite (profiles, settings) with versioned migrations; OS credential store with session-only fallback. |
 | `src-tauri` | Desktop shell: IPC commands, window ownership checks, capabilities/CSP. |
 | `src` | Vue 3 frontend. `src/lib/bindings` is generated from Rust (ts-rs) — do not edit. |
-| `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, and an OpenSSH bastion. |
+| `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, an OpenSSH bastion, a 3+3 Cluster and a Sentinel setup (primary, replica, 3 sentinels). |
 | `DECISIONS.md` | Choices that affect compatibility, behavior or licensing. |
 
 ## Build and test (Docker — no local Rust needed)
@@ -72,7 +74,7 @@ CI fails if `src/lib/bindings` differs from what Rust generates.
 
 ## Known limitations (current)
 
-- Only **standalone** topology (directly or through SSH); Cluster and Sentinel are not implemented.
+- Cluster and Sentinel cannot be used through an SSH tunnel yet; sharded Pub/Sub and a guided reshard planner are not built (the console covers the commands).
 - `MONITOR`, stream consumer groups / live tail, dashboard metrics, admin screens, import/export of data and bulk operations are not built yet (the console can run the commands).
 - Read-only mode allows only commands in the built-in verified read table; module read commands are blocked until server catalog detection.
 - Shared connections reconnect lazily on the next request; suspend/resume handling is open. Pub/Sub reconnects automatically.

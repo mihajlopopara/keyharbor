@@ -26,6 +26,9 @@ services:
       KH_TEST_SSH_PORT: "22"
       KH_TEST_SSH_KEYS: /work/docker/ssh
       KH_TEST_SSH_TARGET: redis-standalone
+      KH_TEST_CLUSTER_SEEDS: redis-cluster-1:6379,redis-cluster-2:6379
+      KH_TEST_SENTINELS: redis-sentinel-1:26379,redis-sentinel-2:26379,redis-sentinel-3:26379
+      KH_TEST_SENTINEL_MASTER: kh-master
     profiles: ["tools"]
 
   redis-standalone:
@@ -72,6 +75,104 @@ services:
     image: keyharbor-sshd:1
     volumes: ["./docker/ssh/authorized_keys:/etc/ssh/authorized_keys/kh:ro"]
     ports: ["127.0.0.1:16322:22"]
+
+  redis-cluster-1:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-1
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-2:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-2
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-3:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-3
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-4:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-4
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-5:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-5
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-6:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-cluster-6
+    command: ["sh", "/scripts/node.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    profiles: ["cluster"]
+
+  redis-cluster-init:
+    image: redis:8.2-alpine
+    command: ["sh", "/scripts/init.sh"]
+    volumes: ["./docker/cluster:/scripts:ro"]
+    depends_on: [redis-cluster-1, redis-cluster-2, redis-cluster-3, redis-cluster-4, redis-cluster-5, redis-cluster-6]
+    restart: "no"
+    profiles: ["cluster"]
+
+  # Sentinel: primary + replica + 3 sentinels watching master group "kh-master".
+  redis-sentinel-primary:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-sentinel-primary
+    command: ["redis-server", "--save", "", "--replica-announce-ip", "redis-sentinel-primary"]
+    profiles: ["sentinel"]
+
+  redis-sentinel-replica:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-sentinel-replica
+    command: ["redis-server", "--save", "", "--replicaof", "redis-sentinel-primary", "6379", "--replica-announce-ip", "redis-sentinel-replica"]
+    profiles: ["sentinel"]
+
+  redis-sentinel-1:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-sentinel-1
+    command: ["sh", "/scripts/sentinel.sh"]
+    volumes: ["./docker/sentinel:/scripts:ro"]
+    depends_on: [redis-sentinel-primary, redis-sentinel-replica]
+    profiles: ["sentinel"]
+
+  redis-sentinel-2:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-sentinel-2
+    command: ["sh", "/scripts/sentinel.sh"]
+    volumes: ["./docker/sentinel:/scripts:ro"]
+    depends_on: [redis-sentinel-primary, redis-sentinel-replica]
+    profiles: ["sentinel"]
+
+  redis-sentinel-3:
+    <<: *redis
+    image: redis:8.2-alpine
+    hostname: redis-sentinel-3
+    command: ["sh", "/scripts/sentinel.sh"]
+    volumes: ["./docker/sentinel:/scripts:ro"]
+    depends_on: [redis-sentinel-primary, redis-sentinel-replica]
+    profiles: ["sentinel"]
 
 volumes:
   kh-target:

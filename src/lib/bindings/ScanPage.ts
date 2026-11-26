@@ -6,4 +6,9 @@ export type ScanPage = { cursor: string,
  * The cursor returned to 0: every key present for the whole scan was seen
  * at least once. Not a point-in-time snapshot.
  */
-complete: boolean, keys: Array<KeyEntry>, duration_ms: number, };
+complete: boolean, keys: Array<KeyEntry>, duration_ms: number, 
+/**
+ * Cluster: primaries appeared/disappeared during the scan — results may
+ * be incomplete or contain keys that moved.
+ */
+topology_changed: boolean, };

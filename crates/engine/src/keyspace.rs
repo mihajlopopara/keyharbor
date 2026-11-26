@@ -15,6 +15,8 @@ use ts_rs::TS;
 
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::Engine;
+use crate::slot::key_slot;
+use crate::topology::PipelineRoute;
 use crate::value::{fmt_double, Arg, Blob};
 
 const MAX_KEY_BYTES: usize = 1 << 20;
@@ -44,6 +46,8 @@ pub struct KeyEntry {
     pub key_type: Option<String>,
     /// Milliseconds; -1 = no expiry, -2 = key no longer exists.
     pub ttl_ms: f64,
+    /// Cluster: node that returned the key.
+    pub node: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -55,6 +59,9 @@ pub struct ScanPage {
     pub complete: bool,
     pub keys: Vec<KeyEntry>,
     pub duration_ms: f64,
+    /// Cluster: primaries appeared/disappeared during the scan — results may
+    /// be incomplete or contain keys that moved.
+    pub topology_changed: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, TS)]
@@ -190,6 +197,9 @@ fn pairs(v: &Value) -> Vec<(Value, Value)> {
 
 impl Engine {
     pub async fn scan_page(&self, req: ScanRequest) -> EngineResult<ScanPage> {
+        if let Some(con) = self.cluster_conn(&req.connection_id)? {
+            return self.cluster_scan_page(req, con).await;
+        }
         let mut scan: Vec<Vec<u8>> = vec![b"SCAN".to_vec(), req.cursor.clone().into_bytes()];
         if let Some(p) = req.pattern {
             let p = p
@@ -256,6 +266,7 @@ impl Engine {
                     key: Blob::from_bytes(&k, MAX_KEY_BYTES),
                     key_type: t,
                     ttl_ms: ttl as f64,
+                    node: None,
                 }
             })
             .collect();
@@ -264,6 +275,7 @@ impl Engine {
             cursor,
             keys: entries,
             duration_ms: d1 + d2,
+            topology_changed: false,
         })
     }
 
@@ -287,7 +299,14 @@ impl Engine {
                 vec![b"MEMORY".to_vec(), b"USAGE".to_vec(), k()],
             ];
             let (h, d1) = self
-                .pipeline_raw(&rid("head"), &req.connection_id, req.db, &head, None)
+                .pipeline_raw_routed(
+                    &rid("head"),
+                    &req.connection_id,
+                    req.db,
+                    &head,
+                    None,
+                    PipelineRoute::Slot(key_slot(&key)),
+                )
                 .await?;
             let mut h = h.into_iter();
             let key_type = h.next().unwrap()?.as_string_lossy();
@@ -390,7 +409,14 @@ impl Engine {
                 }
             };
             let (r, d2) = self
-                .pipeline_raw(&rid("body"), &req.connection_id, req.db, &cmds, None)
+                .pipeline_raw_routed(
+                    &rid("body"),
+                    &req.connection_id,
+                    req.db,
+                    &cmds,
+                    None,
+                    PipelineRoute::Slot(key_slot(&key)),
+                )
                 .await?;
             let mut r = r.into_iter();
             let len = r.next().unwrap();
@@ -490,6 +516,147 @@ impl Engine {
             ErrorKind::WrongType,
             "the key changed type while it was being read; refresh to try again",
         ))
+    }
+}
+
+/// Scan state per primary, serialized into the page cursor as JSON;
+/// `DONE` marks a node whose cursor returned to 0.
+type NodeCursors = std::collections::BTreeMap<String, String>;
+const DONE: &str = "done";
+
+impl Engine {
+    async fn cluster_scan_page(
+        &self,
+        req: ScanRequest,
+        con: redis::cluster_async::ClusterConnection,
+    ) -> EngineResult<ScanPage> {
+        let started = std::time::Instant::now();
+        let primaries: Vec<String> = Engine::cluster_node_ids(&con, false)
+            .await?
+            .into_iter()
+            .map(|(a, _)| a)
+            .collect();
+        let mut cursors: NodeCursors = if req.cursor == "0" || req.cursor.is_empty() {
+            primaries.iter().map(|a| (a.clone(), "0".to_string())).collect()
+        } else {
+            serde_json::from_str(&req.cursor)
+                .map_err(|_| EngineError::new(ErrorKind::InvalidInput, "invalid cluster scan cursor"))?
+        };
+        // Topology change: new primaries start from 0, vanished ones are dropped.
+        let mut changed = false;
+        for a in &primaries {
+            if !cursors.contains_key(a) {
+                cursors.insert(a.clone(), "0".into());
+                changed = true;
+            }
+        }
+        let before = cursors.len();
+        cursors.retain(|a, _| primaries.contains(a));
+        changed |= cursors.len() != before;
+
+        let pattern = match req.pattern {
+            Some(p) => p
+                .into_bytes()
+                .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid pattern: {e}")))?,
+            None => vec![],
+        };
+        let active: Vec<String> = cursors
+            .iter()
+            .filter(|(_, c)| c.as_str() != DONE)
+            .map(|(a, _)| a.clone())
+            .collect();
+        let per_node = (req.count.clamp(1, MAX_PAGE) as usize / active.len().max(1)).max(10);
+        let mut found: Vec<(String, Vec<u8>)> = vec![];
+        for addr in &active {
+            let mut args = vec![b"SCAN".to_vec(), cursors[addr].clone().into_bytes()];
+            if !pattern.is_empty() {
+                args.push(b"MATCH".to_vec());
+                args.push(pattern.clone());
+            }
+            args.push(b"COUNT".to_vec());
+            args.push(per_node.to_string().into_bytes());
+            if let Some(t) = req.type_filter.as_ref().filter(|t| !t.is_empty()) {
+                args.push(b"TYPE".to_vec());
+                args.push(t.clone().into_bytes());
+            }
+            let reply = Engine::cluster_scan_node(&con, addr, &args).await?;
+            let parts = items(&reply).ok_or_else(|| protocol("SCAN reply is not an array"))?;
+            let next = parts
+                .first()
+                .and_then(string_of)
+                .ok_or_else(|| protocol("SCAN reply has no cursor"))?;
+            for k in parts
+                .get(1)
+                .and_then(items)
+                .map(|ks| ks.iter().filter_map(bytes_of).collect::<Vec<_>>())
+                .unwrap_or_default()
+            {
+                found.push((addr.clone(), k));
+            }
+            cursors.insert(addr.clone(), if next == "0" { DONE.into() } else { next });
+        }
+
+        // Metadata: one pipeline per node, sent to the node that returned the keys.
+        let mut keys = Vec::with_capacity(found.len());
+        for addr in &active {
+            let mine: Vec<&Vec<u8>> = found.iter().filter(|(a, _)| a == addr).map(|(_, k)| k).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let mut meta = Vec::with_capacity(mine.len() * 2);
+            for k in &mine {
+                meta.push(vec![b"TYPE".to_vec(), (*k).clone()]);
+                meta.push(vec![b"PTTL".to_vec(), (*k).clone()]);
+            }
+            let (res, _) = self
+                .pipeline_raw_routed(
+                    &format!("{}#meta-{addr}", req.request_id),
+                    &req.connection_id,
+                    Some(0),
+                    &meta,
+                    None,
+                    PipelineRoute::Address(addr.clone()),
+                )
+                .await?;
+            let mut it = res.into_iter();
+            for k in mine {
+                let t = it
+                    .next()
+                    .and_then(|r| r.ok())
+                    .and_then(|v| string_of(&v))
+                    .filter(|t| t != "none");
+                let ttl = it.next().and_then(|r| r.ok()).and_then(|v| int_of(&v)).unwrap_or(-2);
+                keys.push(KeyEntry {
+                    key: Blob::from_bytes(k, MAX_KEY_BYTES),
+                    key_type: t,
+                    ttl_ms: ttl as f64,
+                    node: Some(addr.clone()),
+                });
+            }
+        }
+        let complete = cursors.values().all(|c| c == DONE);
+        self.activity.record(
+            &req.connection_id,
+            0,
+            &[vec![
+                b"SCAN".to_vec(),
+                b"(cluster)".to_vec(),
+                format!("{} primaries", active.len()).into_bytes(),
+            ]],
+            started.elapsed().as_secs_f64() * 1000.0,
+            None,
+        );
+        Ok(ScanPage {
+            cursor: if complete {
+                "0".into()
+            } else {
+                serde_json::to_string(&cursors).unwrap_or_default()
+            },
+            complete,
+            keys,
+            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+            topology_changed: changed,
+        })
     }
 }
 

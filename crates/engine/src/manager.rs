@@ -23,6 +23,7 @@ use crate::catalog::{self, Classification, Risk, SessionKind};
 use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Resp, Secrets, Topology};
+use crate::topology::{Backend, NodeTarget, PipelineRoute};
 use crate::value::{approx_size, convert, Arg, Limits, RValue};
 
 pub const MAX_CONCURRENT_OPS_PER_CONNECTION: usize = 16;
@@ -73,6 +74,10 @@ pub struct ExecRequest {
     pub args: Vec<Arg>,
     /// Overrides the profile command timeout. `0` = no timeout (blocking commands).
     pub timeout_ms: Option<u32>,
+    /// Cluster only: where to run it. Defaults to routing by key.
+    #[serde(default)]
+    #[ts(optional)]
+    pub target: Option<NodeTarget>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -117,6 +122,7 @@ struct Session {
     secrets: Secrets,
     /// SSH tunnel; all Redis connections of this session go through it.
     tunnel: Option<crate::ssh::SshTunnel>,
+    backend: Backend,
     shared: Mutex<HashMap<u32, MultiplexedConnection>>,
     permits: Arc<Semaphore>,
     state: Mutex<ConnState>,
@@ -140,8 +146,58 @@ impl Session {
         *self.state.lock().unwrap() = s;
     }
 
+    /// Profile for direct data connections: for Sentinel, the current master.
+    async fn data_profile(&self) -> EngineResult<ConnectionProfile> {
+        match &self.backend {
+            Backend::Sentinel { master } => {
+                let cached = master.lock().unwrap().clone();
+                let (h, p) = match cached {
+                    Some(m) => m,
+                    None => {
+                        let m = crate::topology::resolve_master(&self.profile, &self.secrets).await?;
+                        *master.lock().unwrap() = Some(m.clone());
+                        m
+                    }
+                };
+                Ok(crate::topology::with_endpoint(&self.profile, &h, p))
+            }
+            _ => Ok(self.profile.clone()),
+        }
+    }
+
+    fn forget_master(&self) {
+        if let Backend::Sentinel { master } = &self.backend {
+            *master.lock().unwrap() = None;
+            self.shared.lock().unwrap().clear();
+        }
+    }
+
     async fn open(&self, db: u32) -> EngineResult<MultiplexedConnection> {
-        let built = build_client(&self.profile, &self.secrets, db, self.tunnel_addr())?;
+        // Sentinel: verify the resolved node really is the master; re-resolve once if not.
+        for attempt in 0..2 {
+            let mut con = self.open_once(db).await?;
+            if !matches!(self.backend, Backend::Sentinel { .. }) {
+                return Ok(con);
+            }
+            let role: redis::RedisResult<redis::Value> = redis::cmd("ROLE").query_async(&mut con).await;
+            let is_master = matches!(&role, Ok(redis::Value::Array(xs)) if xs.first().and_then(crate::topology::value_string).as_deref() == Some("master"));
+            if is_master || role.is_err() {
+                return Ok(con);
+            }
+            self.forget_master();
+            if attempt == 1 {
+                return Err(EngineError::new(
+                    ErrorKind::ReadOnlyReplica,
+                    "Sentinel reported a master that is currently a replica (failover in progress?); try again",
+                ));
+            }
+        }
+        unreachable!()
+    }
+
+    async fn open_once(&self, db: u32) -> EngineResult<MultiplexedConnection> {
+        let profile = self.data_profile().await?;
+        let built = build_client(&profile, &self.secrets, db, self.tunnel_addr())?;
         let fut = built.client.get_multiplexed_async_connection_with_config(&built.config);
         tokio::select! {
             r = fut => r.map_err(|e| {
@@ -240,15 +296,29 @@ impl Engine {
     /// Open a session: connects, then gathers server facts. Introspection that is
     /// refused (ACL, managed services) becomes a warning, not a failure.
     pub async fn connect(&self, profile: ConnectionProfile, secrets: Secrets) -> EngineResult<SessionInfo> {
-        if profile.topology != Topology::Standalone {
+        if profile.topology != Topology::Standalone && profile.ssh.enabled {
             return Err(EngineError::new(
                 ErrorKind::Unsupported,
                 format!(
-                    "{:?} topology is not implemented yet (planned for Phase 4)",
+                    "{:?} through an SSH tunnel is not supported yet: discovered nodes would need their own tunnels",
                     profile.topology
                 ),
             ));
         }
+        let mut profile = profile;
+        let backend = match profile.topology {
+            Topology::Standalone => Backend::Standalone,
+            Topology::Cluster => {
+                profile.db = 0; // Cluster has database 0 only
+                Backend::Cluster(crate::topology::build_cluster(&profile, &secrets).await?)
+            }
+            Topology::Sentinel => {
+                let m = crate::topology::resolve_master(&profile, &secrets).await?;
+                Backend::Sentinel {
+                    master: Mutex::new(Some(m)),
+                }
+            }
+        };
         let tunnel = if profile.ssh.enabled {
             let (host, port) = match &profile.endpoint {
                 crate::profile::Endpoint::Tcp { host, port } => (host.clone(), *port),
@@ -277,6 +347,7 @@ impl Engine {
         let session = Arc::new(Session {
             id: uuid::Uuid::new_v4().to_string(),
             tunnel,
+            backend,
             secrets,
             shared: Mutex::new(HashMap::new()),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_OPS_PER_CONNECTION)),
@@ -285,8 +356,19 @@ impl Engine {
             closed: CancellationToken::new(),
             profile,
         });
-        let mut con = session.shared_conn(session.profile.db).await?;
-        let summary = introspect(&mut con, session.profile.resp == Resp::Resp3).await;
+        let summary = match &session.backend {
+            Backend::Cluster(c) => Engine::cluster_introspect(c, session.profile.resp == Resp::Resp3).await,
+            _ => {
+                let mut con = session.shared_conn(session.profile.db).await?;
+                let mut s = introspect(&mut con, session.profile.resp == Resp::Resp3).await;
+                if let Backend::Sentinel { master } = &session.backend {
+                    if let Some((h, p)) = master.lock().unwrap().clone() {
+                        s.mode = Some(format!("sentinel · master {h}:{p}"));
+                    }
+                }
+                s
+            }
+        };
         *session.server.lock().unwrap() = summary;
         session.set_state(ConnState::Connected);
         let info = self.info_of(&session);
@@ -301,6 +383,63 @@ impl Engine {
             state: *s.state.lock().unwrap(),
             read_only: s.profile.read_only,
             server: s.server.lock().unwrap().clone(),
+        }
+    }
+
+    pub(crate) fn cluster_conn(
+        &self,
+        connection_id: &str,
+    ) -> EngineResult<Option<redis::cluster_async::ClusterConnection>> {
+        let s = self.session(connection_id)?;
+        Ok(match &s.backend {
+            Backend::Cluster(c) => Some(c.clone()),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn forget_master(&self, connection_id: &str) {
+        if let Ok(s) = self.session(connection_id) {
+            s.forget_master();
+        }
+    }
+
+    /// Profile for a dedicated direct connection (console, Pub/Sub):
+    /// standalone as-is, Sentinel → current master, Cluster → `node` (or the
+    /// first primary).
+    pub(crate) async fn direct_profile(
+        &self,
+        connection_id: &str,
+        node: Option<&str>,
+    ) -> EngineResult<ConnectionProfile> {
+        let s = self.session(connection_id)?;
+        match &s.backend {
+            Backend::Standalone => Ok(s.profile.clone()),
+            Backend::Sentinel { .. } => s.data_profile().await,
+            Backend::Cluster(c) => {
+                let addr = match node {
+                    Some(n) => n.to_string(),
+                    None => Engine::cluster_node_ids(c, false)
+                        .await?
+                        .into_iter()
+                        .next()
+                        .map(|(a, _)| a)
+                        .ok_or_else(|| EngineError::new(ErrorKind::Network, "no reachable cluster primary"))?,
+                };
+                // Apply the profile's address map (announced → reachable).
+                let mapped = s
+                    .profile
+                    .cluster
+                    .address_map
+                    .iter()
+                    .find(|m| m.from.trim() == addr)
+                    .map(|m| m.to.trim().to_string())
+                    .unwrap_or(addr);
+                let (h, p) = crate::profile::parse_host_port(&mapped)
+                    .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e))?;
+                let mut d = crate::topology::with_endpoint(&s.profile, &h, p);
+                d.db = 0;
+                Ok(d)
+            }
         }
     }
 
@@ -373,8 +512,17 @@ impl Engine {
                     .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid base64 argument: {e}")))
             })
             .collect::<EngineResult<Vec<_>>>()?;
-        self.exec_bytes(&req.request_id, &req.connection_id, req.db, args, req.timeout_ms, None)
-            .await
+        let target = req.target.unwrap_or_default();
+        self.exec_bytes(
+            &req.request_id,
+            &req.connection_id,
+            req.db,
+            args,
+            req.timeout_ms,
+            None,
+            &target,
+        )
+        .await
     }
 
     pub(crate) fn register_op(
@@ -408,6 +556,7 @@ impl Engine {
     }
 
     /// Executes one command and records it in the activity log.
+    #[allow(clippy::too_many_arguments)]
     pub async fn exec_bytes(
         &self,
         request_id: &str,
@@ -416,12 +565,13 @@ impl Engine {
         args: Vec<Vec<u8>>,
         timeout_ms: Option<u32>,
         parent: Option<&CancellationToken>,
+        target: &NodeTarget,
     ) -> EngineResult<ExecResponse> {
         let started = Instant::now();
         let log_db = self.log_db(connection_id, db);
         let logged = [args.clone()];
         let r = self
-            .exec_bytes_inner(request_id, connection_id, db, args, timeout_ms, parent)
+            .exec_bytes_inner(request_id, connection_id, db, args, timeout_ms, parent, target)
             .await;
         self.log(connection_id, log_db, &logged, started, r.as_ref().err());
         r
@@ -442,6 +592,7 @@ impl Engine {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn exec_bytes_inner(
         &self,
         request_id: &str,
@@ -450,6 +601,7 @@ impl Engine {
         args: Vec<Vec<u8>>,
         timeout_ms: Option<u32>,
         parent: Option<&CancellationToken>,
+        target: &NodeTarget,
     ) -> EngineResult<ExecResponse> {
         let session = self.session(connection_id)?;
         if args.is_empty() || args[0].is_empty() {
@@ -462,6 +614,44 @@ impl Engine {
             return Err(EngineError::new(
                 ErrorKind::ReadOnlyMode,
                 format!("{name} is not a verified read-only command; blocked by this connection's read-only mode"),
+            ));
+        }
+        if let Backend::Cluster(cluster) = &session.backend {
+            if db.is_some_and(|d| d != 0) {
+                return Err(EngineError::new(
+                    ErrorKind::InvalidInput,
+                    "Redis Cluster has database 0 only",
+                ));
+            }
+            let token = parent.map_or_else(CancellationToken::new, CancellationToken::child_token);
+            let _guard = self.register(request_id, connection_id, token.clone())?;
+            let _permit = tokio::select! {
+                p = session.permits.clone().acquire_owned() => p.map_err(|_| EngineError::new(ErrorKind::NotConnected, "connection closed"))?,
+                _ = token.cancelled() => return Err(EngineError::new(ErrorKind::Cancelled, "cancelled before sending")),
+            };
+            let timeout = match timeout_ms {
+                Some(0) => None,
+                Some(ms) => Some(Duration::from_millis(ms as u64)),
+                None => Some(Duration::from_millis(session.profile.timeouts.command_ms.max(1) as u64)),
+            };
+            return self
+                .cluster_exec(
+                    cluster,
+                    session.profile.cluster.read_from_replicas,
+                    &name,
+                    &args,
+                    class,
+                    target,
+                    timeout,
+                    &token,
+                    &session.closed,
+                )
+                .await;
+        }
+        if *target != NodeTarget::Auto {
+            return Err(EngineError::new(
+                ErrorKind::InvalidInput,
+                "node targets apply to Redis Cluster connections only",
             ));
         }
         match class.session {
@@ -562,6 +752,11 @@ impl Engine {
                 {
                     session.drop_shared(db);
                     session.set_state(ConnState::Reconnecting);
+                    session.forget_master();
+                }
+                if err.kind == ErrorKind::ReadOnlyReplica {
+                    // Sentinel: the master we knew was demoted; look it up again next time.
+                    session.forget_master();
                 }
                 Err(err)
             }
@@ -580,10 +775,25 @@ impl Engine {
         cmds: &[Vec<Vec<u8>>],
         timeout_ms: Option<u32>,
     ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
+        self.pipeline_raw_routed(request_id, connection_id, db, cmds, timeout_ms, PipelineRoute::Auto)
+            .await
+    }
+
+    /// Like `pipeline_raw`, with a routing hint for Cluster sessions
+    /// (ignored elsewhere).
+    pub(crate) async fn pipeline_raw_routed(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        db: Option<u32>,
+        cmds: &[Vec<Vec<u8>>],
+        timeout_ms: Option<u32>,
+        route: PipelineRoute,
+    ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
         let started = Instant::now();
         let log_db = self.log_db(connection_id, db);
         let r = self
-            .pipeline_raw_inner(request_id, connection_id, db, cmds, timeout_ms)
+            .pipeline_raw_inner(request_id, connection_id, db, cmds, timeout_ms, route)
             .await;
         // A pipeline that succeeded as a whole may still carry per-command errors.
         let first_item_err = r
@@ -607,6 +817,7 @@ impl Engine {
         db: Option<u32>,
         cmds: &[Vec<Vec<u8>>],
         timeout_ms: Option<u32>,
+        route: PipelineRoute,
     ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
         const MAX_PIPELINE: usize = 5000;
         let session = self.session(connection_id)?;
@@ -651,6 +862,22 @@ impl Engine {
             p = session.permits.clone().acquire_owned() => p.map_err(|_| EngineError::new(ErrorKind::NotConnected, "connection closed"))?,
             _ = token.cancelled() => return Err(EngineError::new(ErrorKind::Cancelled, "cancelled before sending")),
         };
+        if let Backend::Cluster(cluster) = &session.backend {
+            if db != 0 {
+                return Err(EngineError::new(
+                    ErrorKind::InvalidInput,
+                    "Redis Cluster has database 0 only",
+                ));
+            }
+            let started = Instant::now();
+            let items = tokio::select! {
+                r = self.cluster_pipeline(cluster, session.profile.cluster.read_from_replicas, cmds, route, mutating) => r?,
+                _ = token.cancelled() => return Err(after_send_abort(mutating, "cancelled")),
+                _ = session.closed.cancelled() => return Err(after_send_abort(mutating, "connection closed")),
+            };
+            return Ok((items, started.elapsed().as_secs_f64() * 1000.0));
+        }
+        let _ = route;
         let mut con = session.shared_conn(db).await?;
         let timeout = match timeout_ms {
             Some(0) => None,
@@ -764,7 +991,7 @@ impl Engine {
             }
             let rid = format!("{request_id}#{i}");
             let r = self
-                .exec_bytes(&rid, connection_id, db, args, None, Some(&parent))
+                .exec_bytes(&rid, connection_id, db, args, None, Some(&parent), &NodeTarget::Auto)
                 .await;
             let stop = matches!(&r, Err(e) if matches!(e.kind, ErrorKind::OutcomeUnknown | ErrorKind::Network | ErrorKind::NotConnected | ErrorKind::Cancelled));
             out.push(r);
@@ -781,7 +1008,7 @@ pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-fn after_send_abort(mutating: bool, what: &str) -> EngineError {
+pub(crate) fn after_send_abort(mutating: bool, what: &str) -> EngineError {
     if mutating {
         EngineError::new(
             ErrorKind::OutcomeUnknown,
