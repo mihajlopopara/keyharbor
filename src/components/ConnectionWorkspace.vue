@@ -2,10 +2,12 @@
 // One open connection: Keys · Console · Lua · Pub/Sub · Log.
 // The header carries the connection color so production is unmistakable.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import Select from 'primevue/select'
+import Button from 'primevue/button'
+import Select, { type SelectFilterEvent } from 'primevue/select'
 import { useToast } from 'primevue/usetoast'
 import type { KeyEntry } from '@/lib/bindings/KeyEntry'
 import { ipc } from '@/lib/ipc'
+import { describeDb, formatCount, parseKeyspace, type DbStats } from '@/lib/keys'
 import { envMeta } from '@/lib/env'
 import { connectionColor } from '@/lib/color'
 import type { OpenTab, WorkspaceView } from '@/stores/connections'
@@ -36,10 +38,17 @@ function show(v: WorkspaceView) {
   visited.value = new Set(visited.value).add(v)
 }
 
-// ⌘1–⌘5 (Ctrl on Windows/Linux) switch views in the visible workspace.
+// ⌘1–⌘6 (Ctrl on Windows/Linux) switch views and ⌘⇧D opens the db selector, in the visible workspace only.
 const isMac = navigator.userAgent.includes('Mac')
 function onKey(e: KeyboardEvent) {
-  if (!props.visible || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey) return
+  if (!props.visible || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return
+  if (e.shiftKey) {
+    if (e.key.toLowerCase() === 'd' && !isCluster.value) {
+      e.preventDefault()
+      dbSelect.value?.show(true)
+    }
+    return
+  }
   const i = Number(e.key) - 1
   if (Number.isInteger(i) && i >= 0 && i < views.length) {
     e.preventDefault()
@@ -53,35 +62,88 @@ const color = computed(() => connectionColor(props.tab.profile))
 const env = computed(() => envMeta(props.tab.profile.environment))
 const isProd = computed(() => props.tab.profile.environment === 'production')
 
-// Databases with key counts from INFO keyspace.
-const dbCounts = ref<Record<number, number>>({})
-async function loadKeyspace() {
+// Databases with key counts from INFO keyspace (DBSIZE summed over primaries in cluster).
+// `stats` null = not loaded yet; `countsUnavailable` = INFO failed (e.g. ACL), which is not the same as "no keys".
+const stats = ref<Record<number, DbStats> | null>(null)
+const countsUnavailable = ref(false)
+const refreshing = ref(false)
+let keyspaceSeq = 0
+async function fetchKeyspace(): Promise<Record<number, DbStats> | null> {
+  const req = { request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, timeout_ms: 5000 }
   if (isCluster.value) {
-    try {
-      const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'DBSIZE' }], timeout_ms: 5000, target: { kind: 'all_primaries' } })
-      if (r.value.t === 'map') dbCounts.value = { 0: r.value.entries.reduce((n, [, v]) => n + (v.t === 'int' ? Number(v.v) : 0), 0) }
-    } catch {
-      /* counts are optional */
-    }
-    return
+    const r = await ipc.exec({ ...req, args: [{ text: 'DBSIZE' }], target: { kind: 'all_primaries' } })
+    if (r.value.t !== 'map') return null
+    return { 0: { keys: r.value.entries.reduce((n, [, v]) => n + (v.t === 'int' ? Number(v.v) : 0), 0), expires: 0, avgTtlMs: 0 } }
   }
+  const r = await ipc.exec({ ...req, args: [{ text: 'INFO' }, { text: 'keyspace' }] })
+  if (r.value.t === 'bulk') return parseKeyspace(atob(r.value.v.b64))
+  if (r.value.t === 'verbatim') return parseKeyspace(r.value.text)
+  return null
+}
+async function loadKeyspace() {
+  const seq = ++keyspaceSeq
+  refreshing.value = true
+  let next: Record<number, DbStats> | null = null
   try {
-    const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'INFO' }, { text: 'keyspace' }], timeout_ms: 5000 })
-    const text = r.value.t === 'bulk' ? atob(r.value.v.b64) : r.value.t === 'verbatim' ? r.value.text : ''
-    const counts: Record<number, number> = {}
-    for (const m of text.matchAll(/^db(\d+):keys=(\d+)/gm)) counts[Number(m[1])] = Number(m[2])
-    dbCounts.value = counts
+    next = await fetchKeyspace()
   } catch {
-    /* INFO may be forbidden; selector still works without counts */
+    /* INFO may be forbidden; the selector still works without counts */
   }
+  if (seq !== keyspaceSeq) return // a newer request is in flight; it owns the state
+  stats.value = next ?? {}
+  countsUnavailable.value = next === null
+  refreshing.value = false
 }
 onMounted(loadKeyspace)
 const isCluster = computed(() => props.tab.profile.topology === 'cluster')
+const dbCountAssumed = computed(() => !isCluster.value && props.tab.session.server.databases == null)
 const dbOptions = computed(() => {
-  if (isCluster.value) return [{ value: 0, label: 'db0 (cluster)' }]
-  const n = props.tab.session.server.databases ?? Math.max(16, ...Object.keys(dbCounts.value).map((k) => Number(k) + 1))
-  return Array.from({ length: n }, (_, i) => ({ value: i, label: dbCounts.value[i] ? `db${i} · ${dbCounts.value[i]!.toLocaleString()} keys` : `db${i}` }))
+  if (isCluster.value) return [{ value: 0, label: 'db0' }]
+  const n = props.tab.session.server.databases ?? Math.max(16, ...Object.keys(stats.value ?? {}).map((k) => Number(k) + 1))
+  const ids = Array.from({ length: n }, (_, i) => i)
+  if (props.tab.db >= n) ids.push(props.tab.db) // the profile db stays listed even beyond the count
+  // Ascending order matters: with "contains" filtering, the exact numeric match (7 -> db7) always comes
+  // before every other match (db17, db70…), so focusing the first match is enough for Enter.
+  return ids.map((i) => ({ value: i, label: `db${i}` }))
 })
+const counted = computed(() => stats.value !== null && !countsUnavailable.value)
+/** Counts for db i, or undefined when empty or unknown (loading / INFO denied). */
+const dbStats = (i: number) => (counted.value ? stats.value?.[i] : undefined)
+const isEmptyDb = (i: number) => counted.value && !dbStats(i)?.keys
+const maxKeys = computed(() => Math.max(1, ...Object.values(stats.value ?? {}).map((s) => s.keys)))
+const footerText = computed(() => {
+  const assumed = dbCountAssumed.value ? ' · db count assumed' : ''
+  if (countsUnavailable.value) return `Counts unavailable (INFO not permitted)${assumed}`
+  if (stats.value === null) return 'Loading counts…'
+  const used = dbOptions.value.filter((o) => dbStats(o.value)?.keys).length
+  const total = Object.values(stats.value).reduce((n, s) => n + s.keys, 0)
+  return `${used} of ${dbOptions.value.length} used · ${formatCount(total)} ${total === 1 ? 'key' : 'keys'}${assumed}`
+})
+
+// Type-to-jump: PrimeVue clears the focused row on every filter keystroke, so Enter would select nothing.
+// Focus the first (= exact) match instead. The Select exposes no API for this, hence the instance field.
+const dbSelect = ref<InstanceType<typeof Select> | null>(null)
+async function onDbFilter(e: SelectFilterEvent) {
+  await nextTick()
+  const s = dbSelect.value as unknown as { focusedOptionIndex: number; visibleOptions: unknown[] } | null
+  if (s && e.value && s.visibleOptions.length) s.focusedOptionIndex = 0
+}
+// Row states live in pt because the overlay is teleported to <body> (no scoped styles there).
+const dbSelectPt = {
+  label: 'kh-no-ring',
+  overlay: 'border kh-border',
+  header: 'px-1.5 pt-1.5 pb-1 border-b kh-border',
+  pcFilter: { root: 'kh-mono kh-no-ring h-6 w-full' },
+  list: 'p-1 gap-0',
+  option: ({ context }: { context: { selected: boolean; focused: boolean } }) => ({
+    class: [
+      'h-7 px-2 py-0 rounded-[4px]',
+      context.selected
+        ? `${context.focused ? 'bg-[var(--kh-sel-bg-focus)]' : 'bg-[var(--kh-sel-bg)]'} shadow-[inset_2px_0_0_var(--kh-accent)]`
+        : context.focused ? 'bg-[var(--kh-row-hover)]' : 'hover:bg-[var(--kh-row-hover)]',
+    ],
+  }),
+}
 
 // Key browser state.
 const selected = ref<KeyEntry | null>(null)
@@ -147,7 +209,70 @@ function onDbChange() {
       </nav>
       <span class="flex-1" />
       <span v-if="tab.profile.topology !== 'standalone'" class="rounded border px-1.5 text-[9.5px] font-bold uppercase kh-border">{{ tab.profile.topology }}</span>
-      <Select v-model="tab.db" :options="dbOptions" option-label="label" option-value="value" size="small" class="w-44" aria-label="Database" :disabled="isCluster" @change="onDbChange" @show="loadKeyspace" />
+      <!-- Wrapper carries the tooltip: a disabled Select doesn't fire hover reliably. -->
+      <span v-tooltip.bottom="isCluster ? 'Cluster supports only db0' : ''" class="flex">
+        <Select
+          ref="dbSelect"
+          v-model="tab.db"
+          :options="dbOptions"
+          option-label="label"
+          option-value="value"
+          size="small"
+          class="w-44"
+          aria-label="Database"
+          :disabled="isCluster"
+          :filter="dbOptions.length > 1"
+          filter-placeholder="Jump to db…"
+          :filter-fields="['label']"
+          auto-filter-focus
+          reset-filter-on-hide
+          :highlight-on-select="false"
+          overlay-class="w-[18rem]"
+          :virtual-scroller-options="dbOptions.length > 64 ? { itemSize: 28 } : undefined"
+          :pt="dbSelectPt"
+          @change="onDbChange"
+          @show="loadKeyspace"
+          @filter="onDbFilter"
+        >
+          <template #value="{ value }">
+            <span class="flex min-w-0 items-center gap-1.5">
+              <i class="pi pi-database text-[10px] kh-muted" />
+              <span class="kh-mono font-semibold">db{{ value }}</span>
+              <span v-if="isCluster" class="text-[10.5px] kh-muted">· cluster</span>
+              <span v-if="dbStats(value)?.keys" class="rounded px-1 text-[9.5px] font-semibold leading-[14px] tabular-nums kh-muted" style="background: var(--kh-badge-bg)" :title="describeDb(dbStats(value))">{{ formatCount(dbStats(value)!.keys) }}</span>
+            </span>
+          </template>
+          <template #option="{ option, selected }">
+            <div class="flex h-7 w-full items-center gap-2" :class="{ 'opacity-50': isEmptyDb(option.value) && !selected }" :title="counted ? describeDb(dbStats(option.value)) : undefined">
+              <i class="pi pi-database w-3 text-[10px]" :class="{ 'kh-muted': !selected }" :style="selected ? { color: 'var(--kh-accent)' } : undefined" />
+              <div class="flex w-16 flex-col justify-center gap-[3px]">
+                <span class="kh-mono leading-none" :class="{ 'font-semibold': selected }" :style="selected ? { color: 'var(--kh-accent-text)' } : undefined">{{ option.label }}</span>
+                <div v-if="dbStats(option.value)?.keys" class="h-[2px] w-12 rounded-full" style="background: var(--kh-bar-track)">
+                  <div
+                    class="h-full min-w-[2px] rounded-full"
+                    :class="{ 'opacity-70': !selected }"
+                    :style="{ width: `${(dbStats(option.value)!.keys / maxKeys) * 100}%`, background: selected ? 'var(--kh-accent)' : 'var(--kh-muted)' }"
+                  />
+                </div>
+              </div>
+              <span class="flex-1" />
+              <span v-if="dbStats(option.value)?.expires" class="flex items-center gap-0.5 text-[10px] tabular-nums kh-muted"><i class="pi pi-clock text-[9px]" />{{ formatCount(dbStats(option.value)!.expires) }}</span>
+              <span class="flex w-10 justify-end text-[11px] tabular-nums kh-muted">
+                <span v-if="stats === null" class="h-1.5 w-6 animate-pulse rounded-full" style="background: var(--kh-bar-track)" />
+                <template v-else-if="dbStats(option.value)?.keys">{{ formatCount(dbStats(option.value)!.keys) }}</template>
+              </span>
+              <span class="w-3 text-center"><i v-if="selected" class="pi pi-check text-[10px]" style="color: var(--kh-accent)" /></span>
+            </div>
+          </template>
+          <template #footer>
+            <div class="flex min-h-7 items-center gap-2 border-t kh-border px-2 py-1 text-[10.5px] kh-muted">
+              <i v-if="countsUnavailable" class="pi pi-info-circle text-[10px]" />
+              <span class="leading-tight">{{ footerText }}</span>
+              <Button icon="pi pi-refresh" text size="small" class="ml-auto h-5 w-5 shrink-0 p-0" :loading="refreshing" aria-label="Refresh counts" v-tooltip.top="'Refresh counts'" @click.stop="loadKeyspace" />
+            </div>
+          </template>
+        </Select>
+      </span>
     </div>
     <div v-if="isProd && !tab.session.read_only" class="shrink-0 py-0.5 text-center text-[10.5px] font-bold tracking-wide text-white" style="background: var(--kh-env-prod)" role="status">
       PRODUCTION — changes affect live data · every write asks for confirmation

@@ -153,7 +153,7 @@ const get = (kv: [string, string][], k: string) => kv.find(([a]) => a === k)?.[1
                 <div class="kh-muted text-[10px]">{{ n.announced }}</div>
               </td>
               <td class="pr-3">
-                <span class="rounded px-1.5 text-[10px] font-bold uppercase" :class="n.role === 'primary' ? 'bg-orange-500 text-white' : 'border kh-border'">{{ n.role }}</span>
+                <span class="rounded px-1.5 text-[10px] font-bold uppercase" :class="n.role === 'primary' ? 'bg-[var(--kh-accent)] text-white' : 'border kh-border'">{{ n.role }}</span>
                 <div v-if="n.primary_id" class="kh-muted kh-mono text-[10px]">of {{ shortId(n.primary_id) }}</div>
               </td>
               <td class="kh-mono kh-muted pr-3">{{ shortId(n.id) }}</td>

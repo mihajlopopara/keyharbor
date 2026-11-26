@@ -234,13 +234,13 @@ async function duplicate() {
 
       <span class="kh-label">Color</span>
       <div class="flex items-center gap-2" role="radiogroup" aria-label="Connection color">
-        <button type="button" class="kh-muted h-5 w-5 text-[12px]" :class="!p.color ? 'rounded-full ring-2 ring-orange-500' : ''" aria-label="No color" @click="p.color = null">✕</button>
+        <button type="button" class="kh-muted h-5 w-5 text-[12px]" :class="!p.color ? 'rounded-full ring-2 ring-[var(--kh-accent)]' : ''" aria-label="No color" @click="p.color = null">✕</button>
         <button
           v-for="c in SWATCHES"
           :key="c"
           type="button"
           class="h-5 w-5 rounded-full"
-          :class="p.color === c ? 'ring-2 ring-offset-2 ring-orange-500 ring-offset-[var(--kh-panel)]' : ''"
+          :class="p.color === c ? 'ring-2 ring-offset-2 ring-[var(--kh-accent)] ring-offset-[var(--kh-panel)]' : ''"
           :style="{ background: c }"
           :aria-label="`Color ${c}`"
           :aria-checked="p.color === c"

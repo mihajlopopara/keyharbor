@@ -1,4 +1,4 @@
-// KeyHarbor theme: Aura with the logo's orange as accent, neutral zinc
+// KeyHarbor theme: Aura with the logo's violet as accent, neutral zinc
 // surfaces and compact controls. Red is reserved for production and
 // destructive actions so it keeps meaning "careful".
 import { definePreset } from '@primeuix/themes'
@@ -7,17 +7,17 @@ import Aura from '@primeuix/themes/aura'
 export const KeyHarborPreset = definePreset(Aura, {
   semantic: {
     primary: {
-      50: '{orange.50}',
-      100: '{orange.100}',
-      200: '{orange.200}',
-      300: '{orange.300}',
-      400: '{orange.400}',
-      500: '{orange.500}',
-      600: '{orange.600}',
-      700: '{orange.700}',
-      800: '{orange.800}',
-      900: '{orange.900}',
-      950: '{orange.950}',
+      50: '{violet.50}',
+      100: '{violet.100}',
+      200: '{violet.200}',
+      300: '{violet.300}',
+      400: '{violet.400}',
+      500: '{violet.500}',
+      600: '{violet.600}',
+      700: '{violet.700}',
+      800: '{violet.800}',
+      900: '{violet.900}',
+      950: '{violet.950}',
     },
     formField: {
       paddingX: '0.5rem',
@@ -42,7 +42,7 @@ export const KeyHarborPreset = definePreset(Aura, {
           900: '{zinc.900}',
           950: '{zinc.950}',
         },
-        primary: { color: '{orange.600}', contrastColor: '#ffffff', hoverColor: '{orange.700}', activeColor: '{orange.800}' },
+        primary: { color: '{violet.600}', contrastColor: '#ffffff', hoverColor: '{violet.700}', activeColor: '{violet.800}' },
       },
       dark: {
         surface: {
@@ -59,7 +59,7 @@ export const KeyHarborPreset = definePreset(Aura, {
           900: '#202023',
           950: '#18181a',
         },
-        primary: { color: '{orange.400}', contrastColor: '{zinc.950}', hoverColor: '{orange.300}', activeColor: '{orange.200}' },
+        primary: { color: '{violet.400}', contrastColor: '{zinc.950}', hoverColor: '{violet.300}', activeColor: '{violet.200}' },
       },
     },
   },

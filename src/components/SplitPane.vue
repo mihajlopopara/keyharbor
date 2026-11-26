@@ -72,7 +72,7 @@ function onKey(e: KeyboardEvent) {
     >
       <div
         class="absolute transition-colors"
-        :class="[horizontal ? 'inset-y-0 left-[2px] w-px' : 'inset-x-0 top-[2px] h-px', dragging ? 'bg-orange-500' : 'bg-[var(--kh-border)] group-hover:bg-orange-500']"
+        :class="[horizontal ? 'inset-y-0 left-[2px] w-px' : 'inset-x-0 top-[2px] h-px', dragging ? 'bg-[var(--kh-accent)]' : 'bg-[var(--kh-border)] group-hover:bg-[var(--kh-accent)]']"
       />
     </div>
     <div class="min-h-0 min-w-0 flex-1 overflow-hidden"><slot name="second" /></div>

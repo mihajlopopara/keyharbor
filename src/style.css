@@ -5,7 +5,7 @@
 
 @custom-variant dark (&:where(.kh-dark, .kh-dark *));
 
-/* Neutral, compact desktop palette. Accent = logo orange. */
+/* Neutral, compact desktop palette. Accent = logo violet. */
 :root {
   --kh-bg: #f4f4f5;
   --kh-panel: #ffffff;
@@ -14,10 +14,16 @@
   --kh-border: #e4e4e7;
   --kh-row-alt: #f7f7f8;
   --kh-row-hover: #efeff1;
-  --kh-row-sel: #fde8d7;
+  --kh-row-sel: #ede9fe;
   --kh-text: #18181b;
   --kh-muted: #71717a;
-  --kh-accent: #ea580c;
+  --kh-accent: #7c3aed;
+  --kh-accent-text: #6d28d9;
+  /* Derived tints. .kh-dark sits on <html> like :root, so these re-resolve per theme. */
+  --kh-sel-bg: color-mix(in srgb, var(--kh-accent) 9%, transparent);
+  --kh-sel-bg-focus: color-mix(in srgb, var(--kh-accent) 15%, transparent);
+  --kh-bar-track: color-mix(in srgb, var(--kh-muted) 20%, transparent);
+  --kh-badge-bg: color-mix(in srgb, var(--kh-muted) 16%, transparent);
   --kh-danger: #dc2626;
   /* Environments */
   --kh-env-dev: #16a34a;
@@ -41,10 +47,11 @@
   --kh-border: #36363a;
   --kh-row-alt: #26262a;
   --kh-row-hover: #2f2f33;
-  --kh-row-sel: #4a2e1a;
+  --kh-row-sel: #2e2550;
   --kh-text: #e7e7ea;
   --kh-muted: #9d9da5;
-  --kh-accent: #fb923c;
+  --kh-accent: #a78bfa;
+  --kh-accent-text: var(--kh-accent);
   --kh-danger: #f87171;
   --kh-env-dev: #4ade80;
   --kh-env-stg: #fbbf24;
@@ -75,6 +82,8 @@ input, textarea, .kh-selectable { user-select: text; }
 .kh-border { border-color: var(--kh-border); }
 .kh-toolbar { background: var(--kh-toolbar); border-color: var(--kh-border); }
 :focus-visible { outline: 2px solid var(--kh-accent); outline-offset: -1px; }
+/* Opt-out for controls whose own focus border already shows focus (Aura Select). Unlayered: Tailwind's outline-none can't beat the rule above. */
+.kh-no-ring:focus-visible { outline: none; }
 
 /* Dense striped rows */
 .kh-row { height: 22px; display: flex; align-items: center; padding: 0 8px; gap: 8px; cursor: default; white-space: nowrap; }

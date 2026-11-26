@@ -105,7 +105,7 @@ function pillStyle(p: ConnectionProfile) {
         <button
           type="button"
           class="flex w-full items-center gap-1 rounded px-1 py-0.5 text-left font-semibold"
-          :class="dragOver === g.name ? 'bg-orange-500/20' : ''"
+          :class="dragOver === g.name ? 'bg-[var(--kh-accent)]/20' : ''"
           :aria-expanded="!collapsed.has(g.name)"
           @click="toggle(g.name)"
           @dragover.prevent="dragOver = g.name"
@@ -126,7 +126,7 @@ function pillStyle(p: ConnectionProfile) {
             role="treeitem"
             :aria-selected="p.id === props.selectedId"
             class="flex h-[22px] cursor-default items-center gap-1.5 rounded-full px-2.5"
-            :class="[p.id === props.selectedId ? 'ring-2 ring-orange-500/70' : '', p.color || p.environment === 'production' ? '' : 'hover:bg-black/5 dark:hover:bg-white/5']"
+            :class="[p.id === props.selectedId ? 'ring-2 ring-[var(--kh-accent)]/70' : '', p.color || p.environment === 'production' ? '' : 'hover:bg-black/5 dark:hover:bg-white/5']"
             :style="pillStyle(p)"
             @click="emit('select', p)"
             @dblclick="emit('connect', p)"

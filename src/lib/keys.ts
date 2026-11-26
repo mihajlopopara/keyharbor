@@ -47,3 +47,32 @@ export type KeyType = (typeof KEY_TYPES)[number]
 export function typeColor(t: string | null | undefined): string {
   return (KEY_TYPES as readonly string[]).includes(t ?? '') ? `var(--kh-t-${t})` : 'var(--kh-t-other)'
 }
+
+/** One `dbN:` line of INFO keyspace; `avgTtlMs` is 0 when unknown. */
+export interface DbStats { keys: number; expires: number; avgTtlMs: number }
+
+/** Parses INFO keyspace (`db0:keys=2,expires=1,avg_ttl=12345,subexpiry=0`). Skips lines it can't read. */
+export function parseKeyspace(text: string): Record<number, DbStats> {
+  const out: Record<number, DbStats> = {}
+  const int = (s: string | undefined) => (s !== undefined && /^\d+$/.test(s) ? Number(s) : NaN)
+  for (const m of text.matchAll(/^db(\d+):([^\r\n]*)/gm)) {
+    const f = Object.fromEntries(m[2]!.split(',').map((kv) => kv.split('=')))
+    const keys = int(f.keys)
+    if (Number.isNaN(keys)) continue
+    out[Number(m[1])] = { keys, expires: int(f.expires) || 0, avgTtlMs: int(f.avg_ttl) || 0 }
+  }
+  return out
+}
+
+// Fixed locale so the badge stays short ("1.2K") whatever the system locale.
+const compact = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
+export const formatCount = (n: number) => compact.format(n)
+
+/** Row tooltip: "2 keys · 1 with TTL · avg TTL 12s", exact numbers. */
+export function describeDb(s: DbStats | undefined): string {
+  if (!s?.keys) return 'empty'
+  const parts = [`${s.keys.toLocaleString()} ${s.keys === 1 ? 'key' : 'keys'}`]
+  if (s.expires) parts.push(`${s.expires.toLocaleString()} with TTL`)
+  if (s.expires && s.avgTtlMs) parts.push(`avg TTL ${formatTtl(s.avgTtlMs)}`)
+  return parts.join(' · ')
+}
