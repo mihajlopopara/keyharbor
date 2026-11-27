@@ -19,6 +19,8 @@ $R ZADD leaderboard 100 ana 250 bob >/dev/null
 $R SADD tags redis rust >/dev/null
 $R XADD events '*' type login >/dev/null
 $R SET session:abc token EX 3600 >/dev/null
+$R SET '{cart:9}:items' 3 >/dev/null                             # Cluster hash tag {cart:9}
+$R SET '{cart:9}:total' 42 >/dev/null
 
 export XDG_DATA_HOME="$(mktemp -d)" DISPLAY=:99
 db="$XDG_DATA_HOME/dev.keyharbor.desktop/keyharbor.sqlite"
@@ -51,9 +53,15 @@ echo "ok: profile created through the form"
 
 # ---- 2. Open it, browse keys.
 xdotool mousemove 120 135 click --repeat 2 --delay 80 1; sleep 3  # first pill (below the group header)
-shot 3-keys
-xdotool mousemove 150 160 click 1; sleep 2
+shot 3-keys                                                       # folders {cart, queue, session, user (collapsed)
+xdotool mousemove 150 236 click 1; sleep 1                        # open "user" (4th row)
+xdotool mousemove 700 500; sleep 0.5                              # let the folder's tooltip close
+xdotool mousemove 150 258 click 1; sleep 2                        # user:1 inside it
 shot 4-key-detail
+xdotool mousemove 152 146 click 1; sleep 1                        # group by hash tag
+xdotool mousemove 150 170 click 1; sleep 1                        # open {cart:9}
+shot 4b-keys-hashtag
+xdotool mousemove 129 146 click 1; sleep 1                        # back to folders
 
 # ---- 3. Console: lowercase input is uppercased; binary + big integers roundtrip.
 xdotool key ctrl+2; sleep 3                                       # Console view
@@ -89,6 +97,20 @@ shot 6d-commands-detail
 n=$(sqlite3 "$db" "select count(*) from command_catalog")
 [ "$n" -ge 1 ] || fail "command catalog not cached in SQLite"
 echo "ok: command catalog loaded and cached ($n entry)"
+
+# ---- 4c. Connection sidebar grouped by tag: a connection appears under each of its tags.
+pkill -x keyharbor || true; sleep 1
+profile_json() { # id name folder tags-json
+  echo "{\"id\":\"$1\",\"name\":\"$2\",\"endpoint\":{\"kind\":\"tcp\",\"host\":\"$host\",\"port\":6379},\"topology\":\"standalone\",\"username\":null,\"has_password\":false,\"db\":0,\"resp\":\"resp3\",\"tls\":{\"enabled\":false,\"verify\":true,\"server_name\":null,\"ca_cert_path\":null,\"client_cert_path\":null,\"client_key_path\":null},\"ssh\":{\"enabled\":false,\"host\":\"\",\"port\":22,\"username\":\"\",\"auth\":\"password\",\"key_path\":null,\"has_secret\":false},\"timeouts\":{\"connect_ms\":5000,\"command_ms\":5000,\"idle_ms\":0,\"keepalive_s\":60},\"read_only\":false,\"environment\":\"production\",\"color\":null,\"tags\":$4,\"folder\":\"$3\",\"favorite\":false}"
+}
+sqlite3 "$db" "INSERT INTO profiles (id,data,created_at,updated_at) VALUES ('tag1','$(profile_json tag1 'Cache EU' Shop '["cache","eu"]')',0,0);"
+sqlite3 "$db" "INSERT INTO profiles (id,data,created_at,updated_at) VALUES ('tag2','$(profile_json tag2 'Queue EU' Shop '["queue","eu"]')',0,0);"
+start_app
+xdotool mousemove 211 82 click 1; sleep 1                         # group by tag
+shot 6e-sidebar-tags
+[ "$(sqlite3 "$db" "select value from settings where key='ui.connections.groupBy'")" = '"tag"' ] || fail "group-by choice not remembered"
+xdotool mousemove 189 82 click 1; sleep 1                         # back to folders
+echo "ok: connections grouped by tag, choice remembered"
 
 # ---- 5. SSH (optional): unknown host → trust → keys through the tunnel.
 if [ -n "$ssh_host" ]; then

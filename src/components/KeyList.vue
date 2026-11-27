@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // Key list: SCAN-based (never KEYS *), bounded pages, honest status.
 // SCAN is not a snapshot: duplicates are removed, results are not globally sorted.
-import { computed, onMounted, ref, watch } from 'vue'
+// Loaded keys can be shown flat, as namespace folders or grouped by Cluster hash tag.
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import Button from 'primevue/button'
@@ -11,6 +12,7 @@ import type { EngineError } from '@/lib/bindings/EngineError'
 import { errorKindLabel, ipc } from '@/lib/ipc'
 import { argText, displayBytes, formatTtl, KEY_TYPES, toPattern, typeColor } from '@/lib/keys'
 import type { OpenTab } from '@/stores/connections'
+import { ancestorIds, buildIndex, visibleRows, type GroupMode, type TreeRow } from '@/lib/keyTree'
 
 const props = defineProps<{ tab: OpenTab; selected: string | null }>()
 const emit = defineEmits<{ select: [KeyEntry]; add: []; delete: [KeyEntry] }>()
@@ -28,6 +30,37 @@ const error = ref<EngineError | null>(null)
 const search = ref('')
 const typeFilter = ref<string>('all')
 let generation = 0
+
+// Grouping of the loaded keys (UI setting, remembered for all connections).
+const groupMode = ref<GroupMode>('namespace')
+const separator = ref(':')
+const groupModes: { value: GroupMode; icon: string; label: string }[] = [
+  { value: 'flat', icon: 'pi pi-list', label: 'List (scan order)' },
+  { value: 'namespace', icon: 'pi pi-folder', label: 'Folders by separator' },
+  { value: 'hashtag', icon: 'pi pi-hashtag', label: 'Group by Cluster hash tag {…}' },
+]
+/** Folders open by default while searching, closed otherwise; `toggled` holds the exceptions. */
+const defaultOpen = ref(false)
+const toggled = ref<Set<string>>(new Set())
+function toggleFolder(id: string) {
+  const s = new Set(toggled.value)
+  s.has(id) ? s.delete(id) : s.add(id)
+  toggled.value = s
+}
+function setAllOpen(open: boolean) {
+  defaultOpen.value = open
+  toggled.value = new Set()
+}
+onMounted(async () => {
+  const v = (await ipc.settingsGet('ui.keys.grouping').catch(() => null)) as { mode?: GroupMode; separator?: string } | null
+  if (v?.mode && groupModes.some((m) => m.value === v.mode)) groupMode.value = v.mode
+  if (typeof v?.separator === 'string') separator.value = v.separator
+})
+watch([groupMode, separator], () => {
+  toggled.value = new Set()
+  ipc.settingsSet('ui.keys.grouping', { mode: groupMode.value, separator: separator.value }).catch(() => undefined)
+})
+watch(search, (q) => setAllOpen(!!q.trim()))
 
 const typeOptions = [{ label: 'All types', value: 'all' }, ...KEY_TYPES.map((t) => ({ label: t, value: t }))]
 
@@ -55,6 +88,7 @@ async function scan(target: number) {
           keys.value.push(k)
         }
       }
+      scheduleIndex()
             cursor.value = page.cursor
       complete.value = page.complete
       topologyChanged.value ||= page.topology_changed
@@ -63,6 +97,7 @@ async function scan(target: number) {
     if (gen === generation) error.value = e as EngineError
   } finally {
     if (gen === generation) scanning.value = false
+    scheduleIndex()
   }
 }
 
@@ -74,6 +109,7 @@ function restart() {
     complete.value = false
   topologyChanged.value = false
   scanning.value = false
+  scheduleIndex()
   scan(PAGE_TARGET)
 }
 
@@ -100,6 +136,7 @@ function patch(entry: KeyEntry | null, removedB64?: string) {
       seen.add(entry.key.b64)
     }
   }
+  scheduleIndex()
 }
 defineExpose({ restart, patch })
 
@@ -114,8 +151,37 @@ const nodeLabel = computed(() => {
   for (const n of nodes) while (!n.endsWith(suf)) suf = suf.slice(1)
   return (n: string) => n.slice(pre.length, n.length - suf.length) || n
 })
-const rows = computed(() => keys.value.map((k) => ({ k, name: displayBytes(k.key), node: k.node ? nodeLabel.value(k.node) : '' })))
+// Grouping is rebuilt when keys/mode/separator change (at most every 300 ms while a scan
+// is loading pages: ~100 ms per rebuild at 100k keys); folder clicks only re-walk open folders.
+const indexedKeys = shallowRef<KeyEntry[]>([])
+let lastIndexAt = 0
+let indexTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleIndex() {
+  clearTimeout(indexTimer)
+  const wait = scanning.value ? Math.max(0, 300 - (Date.now() - lastIndexAt)) : 0
+  indexTimer = setTimeout(() => {
+    lastIndexAt = Date.now()
+    indexedKeys.value = toRaw(keys.value).slice()
+  }, wait)
+}
+onBeforeUnmount(() => clearTimeout(indexTimer))
+const treeIndex = computed(() => buildIndex(indexedKeys.value, groupMode.value, separator.value))
+const rows = computed<TreeRow[]>(() => visibleRows(treeIndex.value, toggled.value, defaultOpen.value))
+const folderCount = computed(() => rows.value.filter((r) => r.kind === 'folder').length)
+const nodeOf = (r: TreeRow) => (r.kind === 'key' ? r.entry.node : null)
 const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.selected) ?? null)
+
+// Reveal a key selected from outside (created, opened) inside closed folders.
+watch(
+  () => props.selected,
+  () => {
+    const e = selectedEntry.value
+    if (!e) return
+    const ids = ancestorIds(displayBytes(e.key), { mode: groupMode.value, separator: separator.value }, e.key.b64)
+    const closed = ids.filter((id) => defaultOpen.value === toggled.value.has(id))
+    if (closed.length) toggled.value = new Set([...toggled.value, ...closed])
+  },
+)
 </script>
 
 <template>
@@ -133,27 +199,80 @@ const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.
         <Button icon="pi pi-refresh" text size="small" aria-label="Rescan" v-tooltip.bottom="'Rescan'" @click="restart" />
       </div>
     </div>
-    <div class="flex h-[22px] items-center gap-2 border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
+    <div class="flex h-[24px] items-center gap-2 border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
       <span class="w-12">Type</span>
-            <span class="flex-1">Key</span>
+      <span>Key</span>
+      <span class="flex items-center gap-px rounded p-px" style="background: var(--kh-badge-bg)" role="radiogroup" aria-label="Group keys">
+        <button
+          v-for="m in groupModes"
+          :key="m.value"
+          type="button"
+          role="radio"
+          :aria-checked="groupMode === m.value"
+          :aria-label="m.label"
+          v-tooltip.bottom="m.label"
+          class="flex h-[18px] w-[22px] items-center justify-center rounded-[3px]"
+          :class="groupMode === m.value ? 'bg-[var(--kh-panel)] shadow-sm' : 'hover:text-[var(--kh-text)]'"
+          :style="groupMode === m.value ? { color: 'var(--kh-accent)' } : undefined"
+          @click="groupMode = m.value"
+        >
+          <i :class="m.icon" class="text-[10px]" />
+        </button>
+      </span>
+      <input
+        v-if="groupMode === 'namespace'"
+        v-model="separator"
+        class="kh-mono h-[18px] w-7 rounded border kh-border text-center text-[11px] font-normal"
+        style="background: var(--kh-panel); color: var(--kh-text)"
+        maxlength="4"
+        aria-label="Namespace separator"
+        v-tooltip.bottom="'Namespace separator'"
+        spellcheck="false"
+      />
+      <template v-if="groupMode !== 'flat' && folderCount">
+        <button type="button" class="hover:text-[var(--kh-text)]" aria-label="Expand all" v-tooltip.bottom="'Expand all'" @click="setAllOpen(true)"><i class="pi pi-plus-circle text-[10px]" /></button>
+        <button type="button" class="hover:text-[var(--kh-text)]" aria-label="Collapse all" v-tooltip.bottom="'Collapse all'" @click="setAllOpen(false)"><i class="pi pi-minus-circle text-[10px]" /></button>
+      </template>
+      <span class="flex-1" />
             <span v-if="isCluster" class="w-12">Node</span>
       <span class="w-14 text-right">TTL</span>
     </div>
     <div class="min-h-0 flex-1">
-      <VirtualScroller v-if="rows.length" :items="rows" :item-size="22" class="h-full" scroll-height="100%" :pt="{ content: { style: 'width: 100%' } }">
+      <VirtualScroller v-if="rows.length" :items="rows" :item-size="22" class="h-full" scroll-height="100%" role="tree" aria-label="Keys" :pt="{ content: { style: 'width: 100%' } }">
         <template #item="{ item, options }">
           <div
-                        class="kh-row w-full overflow-hidden"
-            :class="[{ 'kh-selected': item.k.key.b64 === selected }, options.odd ? '' : '']"
-            :style="{ background: item.k.key.b64 === selected ? undefined : options.index % 2 ? 'var(--kh-row-alt)' : 'transparent' }"
-            role="option"
-            :aria-selected="item.k.key.b64 === selected"
-            @click="emit('select', item.k)"
+            v-if="item.kind === 'folder'"
+            class="kh-row w-full overflow-hidden"
+            :style="{ background: options.index % 2 ? 'var(--kh-row-alt)' : 'transparent' }"
+            role="treeitem"
+            :aria-expanded="item.open"
+            :aria-level="item.depth + 1"
+            :title="`${item.count.toLocaleString()} loaded ${item.count === 1 ? 'key' : 'keys'}${complete ? '' : ' (scan not complete: more may exist)'}${item.slot !== undefined ? ` · slot ${item.slot}` : ''}`"
+            @click="toggleFolder(item.id)"
           >
-            <span class="w-12 shrink-0 text-[10px] font-semibold uppercase" :style="{ color: typeColor(item.k.key_type) }">{{ item.k.key_type ?? 'gone' }}</span>
-                        <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.name }}</span>
-            <span v-if="isCluster" class="kh-mono kh-muted w-12 shrink-0 truncate text-[10.5px]" :title="item.k.node ?? ''">{{ item.node }}</span>
-            <span class="kh-muted w-14 shrink-0 text-right text-[10.5px]">{{ formatTtl(item.k.ttl_ms) }}</span>
+            <span class="w-12 shrink-0" />
+            <span class="flex min-w-0 flex-1 items-center gap-1" :style="{ paddingLeft: `${item.depth * 12}px` }">
+              <i class="pi kh-muted w-3 shrink-0 text-[8px]" :class="item.open ? 'pi-chevron-down' : 'pi-chevron-right'" />
+              <i class="pi shrink-0 text-[10.5px]" :class="groupMode === 'hashtag' ? 'pi-hashtag' : item.open ? 'pi-folder-open' : 'pi-folder'" style="color: var(--kh-t-string)" />
+              <span class="kh-mono min-w-0 truncate font-semibold">{{ item.label }}</span>
+              <span class="kh-muted shrink-0 rounded px-1 text-[9.5px] tabular-nums" style="background: var(--kh-badge-bg)">{{ item.count.toLocaleString() }}{{ complete ? '' : '+' }}</span>
+              <span v-if="item.slot !== undefined" class="kh-muted shrink-0 text-[10px]">slot {{ item.slot }}</span>
+            </span>
+          </div>
+          <div
+            v-else
+            class="kh-row w-full overflow-hidden"
+            :class="{ 'kh-selected': item.id === selected }"
+            :style="{ background: item.id === selected ? undefined : options.index % 2 ? 'var(--kh-row-alt)' : 'transparent' }"
+            role="treeitem"
+            :aria-level="item.depth + 1"
+            :aria-selected="item.id === selected"
+            @click="emit('select', item.entry)"
+          >
+            <span class="w-12 shrink-0 text-[10px] font-semibold uppercase" :style="{ color: typeColor(item.entry.key_type) }">{{ item.entry.key_type ?? 'gone' }}</span>
+            <span class="kh-mono min-w-0 flex-1 truncate" :style="{ paddingLeft: item.depth ? `${item.depth * 12 + 16}px` : undefined }" :title="item.name">{{ item.label }}</span>
+            <span v-if="isCluster" class="kh-mono kh-muted w-12 shrink-0 truncate text-[10.5px]" :title="nodeOf(item) ?? ''">{{ nodeOf(item) ? nodeLabel(nodeOf(item)!) : '' }}</span>
+            <span class="kh-muted w-14 shrink-0 text-right text-[10.5px]">{{ formatTtl(item.entry.ttl_ms) }}</span>
           </div>
         </template>
       </VirtualScroller>
@@ -165,7 +284,7 @@ const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.
     <div class="flex h-[24px] items-center gap-2 border-t kh-border px-2 text-[11px]" style="background: var(--kh-toolbar)">
       <i v-if="scanning" class="pi pi-spin pi-spinner text-[10px]" />
       <span class="kh-muted">
-        {{ keys.length.toLocaleString() }} key{{ keys.length === 1 ? '' : 's' }}
+        {{ keys.length.toLocaleString() }} key{{ keys.length === 1 ? '' : 's' }}<template v-if="groupMode !== 'flat' && keys.length"> loaded</template>
                 · {{ complete ? 'scan complete' : scanning ? 'scanning…' : 'more available' }}
         <template v-if="isCluster"> · all primaries</template>
       </span>
