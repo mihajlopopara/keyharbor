@@ -30,6 +30,7 @@
     "allow-pubsub-poll",
     "allow-pubsub-close",
     "allow-activity-since",
+    "allow-catalog-get",
     "allow-topology",
     "allow-sentinel-failover",
     "allow-scripts-list",

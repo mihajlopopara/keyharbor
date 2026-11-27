@@ -70,3 +70,23 @@ async fn unknown_master_name_is_a_clear_error() {
         .unwrap_err();
     assert!(err.message.contains("does not monitor a master named"), "{err:?}");
 }
+
+#[tokio::test]
+async fn command_catalog_through_sentinel() {
+    let Some(nodes) = env_list("KH_TEST_SENTINELS") else {
+        return;
+    };
+    let master = std::env::var("KH_TEST_SENTINEL_MASTER").unwrap();
+    let e = Engine::new();
+    let c = e
+        .connect(sentinel_profile(&nodes, &master), Default::default())
+        .await
+        .unwrap()
+        .connection_id;
+    // Comes from the data node (the master), not from a sentinel process.
+    let server = e.fetch_server_commands(&c).await.unwrap();
+    let cat = e.build_catalog(&c, Some(server), false, vec![]).await.unwrap();
+    let get = cat.commands.iter().find(|s| s.name == "GET").unwrap();
+    assert_eq!(get.status, kh_engine::commands::CommandStatus::Supported);
+    assert!(cat.docs_available);
+}

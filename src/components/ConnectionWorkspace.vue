@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One open connection: Keys · Console · Lua · Pub/Sub · Log.
+// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands.
 // The header carries the connection color so production is unmistakable.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import Button from 'primevue/button'
@@ -19,6 +19,8 @@ import LuaPanel from './LuaPanel.vue'
 import PubSubPanel from './PubSubPanel.vue'
 import LogPanel from './LogPanel.vue'
 import TopologyPanel from './TopologyPanel.vue'
+import CommandsPanel from './CommandsPanel.vue'
+import { useCatalogs } from '@/stores/catalog'
 
 const props = defineProps<{ tab: OpenTab; visible: boolean }>()
 const toast = useToast()
@@ -30,6 +32,7 @@ const views: { id: WorkspaceView; label: string; icon: string }[] = [
   { id: 'pubsub', label: 'Pub/Sub', icon: 'pi pi-bell' },
     { id: 'log', label: 'Log', icon: 'pi pi-list' },
   { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap' },
+  { id: 'commands', label: 'Commands', icon: 'pi pi-book' },
 ]
 // Panels are created on first visit and then kept alive.
 const visited = ref(new Set<WorkspaceView>(['keys']))
@@ -56,6 +59,13 @@ function onKey(e: KeyboardEvent) {
   }
 }
 onMounted(() => window.addEventListener('keydown', onKey))
+// Load the command catalog in the background: console help, and the read-only
+// gate can then admit commands the server flags read-only (D25).
+onMounted(() => useCatalogs().load(props.tab.session.connection_id))
+function openCommand(name: string) {
+  props.tab.commandFocus = name
+  show('commands')
+}
 onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 const color = computed(() => connectionColor(props.tab.profile))
@@ -293,11 +303,12 @@ function onDbChange() {
           </template>
         </SplitPane>
       </div>
-      <div v-if="visited.has('console')" v-show="tab.view === 'console'" class="h-full"><ConsolePanel :tab="tab" /></div>
+      <div v-if="visited.has('console')" v-show="tab.view === 'console'" class="h-full"><ConsolePanel :tab="tab" @open-command="openCommand" /></div>
       <div v-if="visited.has('lua')" v-show="tab.view === 'lua'" class="h-full"><LuaPanel :tab="tab" /></div>
       <div v-if="visited.has('pubsub')" v-show="tab.view === 'pubsub'" class="h-full"><PubSubPanel :tab="tab" :active="visible && tab.view === 'pubsub'" /></div>
             <div v-if="visited.has('log')" v-show="tab.view === 'log'" class="h-full"><LogPanel :tab="tab" :active="visible && tab.view === 'log'" /></div>
       <div v-if="visited.has('topology')" v-show="tab.view === 'topology'" class="h-full"><TopologyPanel :tab="tab" :active="visible && tab.view === 'topology'" /></div>
+      <div v-if="visited.has('commands')" v-show="tab.view === 'commands'" class="h-full"><CommandsPanel :tab="tab" /></div>
     </div>
   </div>
 </template>

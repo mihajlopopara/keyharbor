@@ -48,7 +48,18 @@ const MIGRATIONS: &[&str] = &[
         args TEXT NOT NULL DEFAULT '[]',
         updated_at INTEGER NOT NULL
     );",
+    // v3: server command catalog (COMMAND + COMMAND DOCS) per profile/server/version
+    "CREATE TABLE command_catalog (
+        identity TEXT PRIMARY KEY,
+        profile_id TEXT NOT NULL,
+        data TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+    );
+    CREATE INDEX command_catalog_profile ON command_catalog (profile_id);",
 ];
+
+/// Cached catalogs kept per profile (newest first); older ones are pruned.
+pub const CATALOGS_PER_PROFILE: usize = 3;
 
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -145,12 +156,42 @@ impl Store {
     }
 
     pub fn delete_profile(&self, id: &str) -> StorageResult<bool> {
+        let db = self.db.lock().unwrap();
+        db.execute("DELETE FROM command_catalog WHERE profile_id = ?1", [id])?;
+        Ok(db.execute("DELETE FROM profiles WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Cached server command catalog (JSON) for an identity
+    /// (`profile|server|version|modules`).
+    pub fn catalog_get(&self, identity: &str) -> StorageResult<Option<String>> {
         Ok(self
             .db
             .lock()
             .unwrap()
-            .execute("DELETE FROM profiles WHERE id = ?1", [id])?
-            > 0)
+            .query_row(
+                "SELECT data FROM command_catalog WHERE identity = ?1",
+                [identity],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Stores a catalog and keeps only the newest few for the profile.
+    pub fn catalog_put(&self, identity: &str, profile_id: &str, json: &str) -> StorageResult<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT INTO command_catalog (identity, profile_id, data, fetched_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(identity) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at",
+            params![identity, profile_id, json, now()],
+        )?;
+        tx.execute(
+            "DELETE FROM command_catalog WHERE profile_id = ?1 AND identity NOT IN
+               (SELECT identity FROM command_catalog WHERE profile_id = ?1 ORDER BY fetched_at DESC, rowid DESC LIMIT ?2)",
+            params![profile_id, CATALOGS_PER_PROFILE as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Copy a profile under a new id. Secrets are not copied implicitly.
@@ -644,6 +685,34 @@ mod tests {
         assert_eq!(s.list_profiles().unwrap().len(), 1, "profiles survive the upgrade");
         assert!(s.list_scripts().unwrap().is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn catalog_cache_is_per_identity_pruned_and_removed_with_profile() {
+        let s = Store::open_in_memory().unwrap();
+        let p = sample();
+        s.save_profile(&p).unwrap();
+        assert_eq!(s.catalog_get("x").unwrap(), None);
+        for v in 0..5 {
+            s.catalog_put(&format!("{}|redis|7.{v}|", p.id), &p.id, &format!("{{\"v\":{v}}}"))
+                .unwrap();
+        }
+        s.catalog_put("other|redis|8.2|", "other", "{}").unwrap();
+        // Only the newest three of this profile remain.
+        assert_eq!(s.catalog_get(&format!("{}|redis|7.0|", p.id)).unwrap(), None);
+        assert_eq!(
+            s.catalog_get(&format!("{}|redis|7.4|", p.id)).unwrap().as_deref(),
+            Some("{\"v\":4}")
+        );
+        s.catalog_put(&format!("{}|redis|7.4|", p.id), &p.id, "{\"v\":44}")
+            .unwrap();
+        assert_eq!(
+            s.catalog_get(&format!("{}|redis|7.4|", p.id)).unwrap().as_deref(),
+            Some("{\"v\":44}")
+        );
+        assert!(s.delete_profile(&p.id).unwrap());
+        assert_eq!(s.catalog_get(&format!("{}|redis|7.4|", p.id)).unwrap(), None);
+        assert_eq!(s.catalog_get("other|redis|8.2|").unwrap().as_deref(), Some("{}"));
     }
 
     #[test]

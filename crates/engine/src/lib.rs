@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod catalog;
+pub mod commands;
 pub mod conn;
 pub mod console;
 pub mod encoding;

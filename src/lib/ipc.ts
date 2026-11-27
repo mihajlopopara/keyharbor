@@ -10,6 +10,7 @@ import type { EngineError } from './bindings/EngineError'
 import type { ExecRequest } from './bindings/ExecRequest'
 import type { ExecResponse } from './bindings/ExecResponse'
 import type { ActivityEntry } from './bindings/ActivityEntry'
+import type { CommandCatalog } from './bindings/CommandCatalog'
 import type { ConsoleInfo } from './bindings/ConsoleInfo'
 import type { ConsoleRun } from './bindings/ConsoleRun'
 import type { PubSubPoll } from './bindings/PubSubPoll'
@@ -81,6 +82,7 @@ export const ipc = {
     call<void>('pubsub_subscribe', { pubsubId, channels, patterns, subscribe }),
   pubsubPoll: (pubsubId: string, afterSeq: number) => call<PubSubPoll>('pubsub_poll', { pubsubId, afterSeq }),
   pubsubClose: (pubsubId: string) => call<boolean>('pubsub_close', { pubsubId }),
+  catalogGet: (connectionId: string, refresh: boolean) => call<CommandCatalog>('catalog_get', { connectionId, refresh }),
   activitySince: (connectionId: string | null, afterSeq: number) => call<ActivityEntry[]>('activity_since', { connectionId, afterSeq }),
   scriptsList: () => call<SavedScript[]>('scripts_list'),
   scriptSave: (script: SavedScript) => call<SavedScript>('script_save', { script }),

@@ -10,6 +10,10 @@ server_name: string | null, version: string | null,
  */
 mode: string | null, role: string | null, databases: number | null, resp3: boolean, 
 /**
+ * Loaded modules as `name@version`, from INFO modules (empty when none or unknown).
+ */
+modules: Array<string>, 
+/**
  * Introspection steps that were refused (e.g. INFO forbidden by ACL).
  */
 warnings: Array<string>, };

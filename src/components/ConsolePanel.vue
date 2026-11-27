@@ -11,12 +11,15 @@ import type { NodeTarget } from '@/lib/bindings/NodeTarget'
 import { ipc } from '@/lib/ipc'
 import { FALLBACK_COMMANDS } from '@/lib/redisCommands'
 import type { OpenTab } from '@/stores/connections'
+import { useCatalogs } from '@/stores/catalog'
 import CodeEditor from './CodeEditor.vue'
+import CommandHelp from './CommandHelp.vue'
 import SplitPane from './SplitPane.vue'
 import ValueView from './ValueView.vue'
 import ErrorBox from './ErrorBox.vue'
 
 const props = defineProps<{ tab: OpenTab }>()
+const emit = defineEmits<{ 'open-command': [string] }>()
 
 interface Entry {
   id: string
@@ -33,6 +36,11 @@ const running = ref<Entry | null>(null)
 const info = ref<ConsoleInfo | null>(null)
 const openError = ref<EngineError | null>(null)
 const commands = ref<string[]>(FALLBACK_COMMANDS)
+// Server command catalog: completion, syntax help, refusals learned at runtime.
+const catalogs = useCatalogs()
+const catalog = computed(() => catalogs.byConnection[props.tab.session.connection_id] ?? null)
+const catalogLoading = ref(true)
+const cursorLine = ref('')
 const history = ref<string[]>([])
 const isMac = navigator.userAgent.includes('Mac')
 const editor = ref<InstanceType<typeof CodeEditor> | null>(null)
@@ -77,16 +85,9 @@ const fanOut = computed<NodeTarget | null>(() =>
 onMounted(async () => {
     await openConsole()
   loadNodes()
-  // Server command list for autocomplete (Redis 7+: COMMAND LIST). Fallback stays otherwise.
-  try {
-    const r = await ipc.exec({ request_id: crypto.randomUUID(), connection_id: props.tab.session.connection_id, db: null, args: [{ text: 'COMMAND' }, { text: 'LIST' }], timeout_ms: 5000 })
-    if (r.value.t === 'array' || r.value.t === 'set') {
-      const names = r.value.items.flatMap((v) => (v.t === 'bulk' ? [atob(v.v.b64).toUpperCase()] : v.t === 'simple' ? [v.v.toUpperCase()] : []))
-      if (names.length) commands.value = [...new Set(names)].sort()
-    }
-  } catch {
-    /* older server or forbidden: keep fallback list */
-  }
+  // Without a catalog (load failed), completion keeps the built-in name list.
+  await catalogs.load(props.tab.session.connection_id)
+  catalogLoading.value = false
 })
 
 onBeforeUnmount(() => {
@@ -107,6 +108,8 @@ async function run() {
     const res = await ipc.consoleExec(info.value.console_id, entry.id, src, props.tab.session.connection_id, fanOut.value)
     entry.items = res.items
     info.value = res.info
+    // A NOPERM refusal marks that command forbidden in the catalog.
+    if (res.items.some((it) => it.result.status === 'err' && it.result.error.kind === 'permission')) catalogs.sync(props.tab.session.connection_id)
   } catch (e) {
     entry.error = e as EngineError
   } finally {
@@ -148,17 +151,24 @@ const historyOptions = computed(() => history.value.map((h) => ({ label: h.split
     </div>
     <ErrorBox v-if="openError" :error="openError" class="m-2" />
     <div class="min-h-0 flex-1">
-      <SplitPane direction="vertical" :initial="160" :min="60" storage-key="console">
+      <SplitPane direction="vertical" :initial="200" :min="100" storage-key="console">
         <template #first>
-          <CodeEditor
-            ref="editor"
-            v-model="text"
-            language="redis"
-            :commands="commands"
-            aria-label="Redis commands"
-            placeholder="HGETALL user:1   ·   SCAN 0 MATCH user:* COUNT 100   ·   one command per line"
-            @run="run"
-          />
+          <div class="flex h-full min-h-0 flex-col">
+            <div class="min-h-0 flex-1">
+              <CodeEditor
+                ref="editor"
+                v-model="text"
+                language="redis"
+                :commands="commands"
+                :catalog="catalog?.commands ?? null"
+                aria-label="Redis commands"
+                placeholder="HGETALL user:1   ·   SCAN 0 MATCH user:* COUNT 100   ·   one command per line"
+                @run="run"
+                @cursor="(l: string) => (cursorLine = l)"
+              />
+            </div>
+            <CommandHelp :catalog="catalog" :line="cursorLine" :loading="catalogLoading && !catalog" @open="(n: string) => emit('open-command', n)" />
+          </div>
         </template>
         <template #second>
           <div class="h-full overflow-y-auto p-2">

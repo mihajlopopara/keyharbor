@@ -145,6 +145,7 @@ impl Engine {
         let db_before = console.db.load(Ordering::SeqCst);
         let logged = [args.clone()];
         let (r, reset) = self.console_exec_inner(&console, request_id, args, timeout_ms).await;
+        self.note_error(&console.connection_id, r.as_ref().err());
         self.activity.record(
             &console.connection_id,
             db_before,
@@ -192,7 +193,11 @@ impl Engine {
             );
         }
         let in_multi = console.in_multi.load(Ordering::SeqCst);
-        if profile.read_only && !catalog::allowed_in_read_only(&args) {
+        let class = self
+            .session(&console.connection_id)
+            .map(|s| s.classify(&args))
+            .unwrap_or_else(|_| catalog::classify(&args));
+        if profile.read_only && class.risk != Risk::Read {
             return (
                 Err(EngineError::new(
                     ErrorKind::ReadOnlyMode,
@@ -201,7 +206,6 @@ impl Engine {
                 false,
             );
         }
-        let class = catalog::classify(&args);
         let mutating = class.risk != Risk::Read;
         let blocking = class.session == SessionKind::Blocking && !in_multi;
 

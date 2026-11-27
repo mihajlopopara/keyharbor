@@ -6,16 +6,27 @@ import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, placeholder as cmPlaceholder, drawSelection } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { HighlightStyle, StreamLanguage, syntaxHighlighting, bracketMatching } from '@codemirror/language'
-import { autocompletion, completionKeymap, type CompletionContext } from '@codemirror/autocomplete'
+import { autocompletion, completionKeymap, type Completion, type CompletionContext } from '@codemirror/autocomplete'
 import { lua } from '@codemirror/legacy-modes/mode/lua'
 import { tags as t } from '@lezer/highlight'
 import { uppercaseCommands } from '@/lib/redisCommands'
+import type { CommandSpec } from '@/lib/bindings/CommandSpec'
+import { statusMeta, subWord } from '@/lib/commandCatalog'
 
 const props = withDefaults(
-  defineProps<{ modelValue: string; language: 'redis' | 'lua'; commands?: string[]; placeholder?: string; ariaLabel?: string }>(),
-  { commands: () => [], placeholder: '', ariaLabel: 'Editor' },
+  defineProps<{
+    modelValue: string
+    language: 'redis' | 'lua'
+    /** Plain names, used until (or when) no server catalog is available. */
+    commands?: string[]
+    /** Server catalog: completion with subcommands, status and summaries. */
+    catalog?: CommandSpec[] | null
+    placeholder?: string
+    ariaLabel?: string
+  }>(),
+  { commands: () => [], catalog: null, placeholder: '', ariaLabel: 'Editor' },
 )
-const emit = defineEmits<{ 'update:modelValue': [string]; run: [] }>()
+const emit = defineEmits<{ 'update:modelValue': [string]; run: []; cursor: [string] }>()
 const host = ref<HTMLDivElement | null>(null)
 let view: EditorView | null = null
 
@@ -78,17 +89,53 @@ const theme = EditorView.theme({
   '.cm-tooltip': { background: 'var(--kh-panel)', border: '1px solid var(--kh-border)', borderRadius: '6px' },
   '.cm-tooltip-autocomplete ul li[aria-selected]': { background: 'var(--kh-accent)', color: '#fff' },
   '.cm-placeholder': { color: 'var(--kh-muted)' },
+  '.cm-completionDetail': { color: 'var(--kh-muted)', fontStyle: 'normal', marginLeft: '1em' },
+  '.cm-tooltip-autocomplete ul li[aria-selected] .cm-completionDetail': { color: '#fff' },
+  '.cm-completionInfo': { maxWidth: '420px', padding: '6px 8px', background: 'var(--kh-panel)', border: '1px solid var(--kh-border)', borderRadius: '6px' },
+  '.kh-cm-info': { display: 'flex', flexDirection: 'column', gap: '4px', whiteSpace: 'normal', fontSize: '11.5px' },
 })
+
+/** Completion entry: status shown when not plainly supported; unavailable ones sink. */
+function option(s: CommandSpec, label: string): Completion {
+  return {
+    label,
+    type: 'keyword',
+    detail: s.status === 'supported' ? (s.doc?.group ?? '') : statusMeta[s.status].label.toLowerCase(),
+    boost: s.status === 'supported' ? 0 : s.status === 'unknown' ? -1 : -50,
+    info: s.syntax || s.doc?.summary
+      ? () => {
+          const el = document.createElement('div')
+          el.className = 'kh-cm-info'
+          if (s.syntax) {
+            const code = document.createElement('div')
+            code.className = 'kh-mono'
+            code.textContent = s.syntax
+            el.append(code)
+          }
+          if (s.doc?.summary) el.append(Object.assign(document.createElement('div'), { textContent: s.doc.summary }))
+          return el
+        }
+      : undefined,
+  }
+}
 
 function commandCompletions(ctx: CompletionContext) {
   const line = ctx.state.doc.lineAt(ctx.pos)
   const before = line.text.slice(0, ctx.pos - line.from)
+  const cat = props.catalog
+  // Second word of a container command: its subcommands.
+  const sub = /^\s*([A-Za-z][\w.|-]*)\s+([A-Za-z-]*)$/.exec(before)
+  if (sub && cat) {
+    const top = cat.find((c) => c.name === sub[1]!.toUpperCase())
+    if (!top?.subcommands.length) return null
+    return { from: ctx.pos - sub[2]!.length, options: top.subcommands.map((s) => option(s, subWord(s))), validFor: /^[\w-]*$/ }
+  }
   const m = /^\s*([A-Za-z][\w.|-]*)$/.exec(before)
   if (!m) return null
   const word = m[1]!
   return {
     from: ctx.pos - word.length,
-    options: props.commands.map((c) => ({ label: c, type: 'keyword' })),
+    options: cat?.length ? cat.map((c) => option(c, c.name)) : props.commands.map((c) => ({ label: c, type: 'keyword' })),
     validFor: /^[\w.|-]*$/,
   }
 }
@@ -143,6 +190,7 @@ function extensions(): Extension[] {
     ]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) emit('update:modelValue', u.state.doc.toString())
+      if (u.docChanged || u.selectionSet) emit('cursor', u.state.doc.lineAt(u.state.selection.main.head).text)
     }),
   ]
   if (props.language === 'redis') {

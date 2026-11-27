@@ -416,6 +416,15 @@ impl Engine {
                 .warnings
                 .push(format!("INFO unavailable: {}", redis_err(&e, false).message)),
         }
+        if let Ok(v) = route(
+            &mut con,
+            &[b"INFO".to_vec(), b"modules".to_vec()],
+            RoutingInfo::SingleNode(SingleNodeRoutingInfo::Random),
+        )
+        .await
+        {
+            s.modules = crate::manager::parse_modules(&value_string(&v).unwrap_or_default());
+        }
         s.role = Some("cluster".into());
         s
     }

@@ -350,3 +350,23 @@ async fn pubsub_works_on_a_cluster() {
     }
     assert!(got);
 }
+
+#[tokio::test]
+async fn command_catalog_on_cluster() {
+    let Some(seeds) = seeds() else { return };
+    let e = Engine::new();
+    let c = e
+        .connect(cluster_profile(&seeds), Default::default())
+        .await
+        .unwrap()
+        .connection_id;
+    let server = e.fetch_server_commands(&c).await.unwrap();
+    let cat = e.build_catalog(&c, Some(server), false, vec![]).await.unwrap();
+    assert_eq!(cat.origin, kh_engine::commands::CatalogOrigin::Server);
+    assert!(cat.docs_available);
+    let get = cat.commands.iter().find(|s| s.name == "GET").unwrap();
+    assert_eq!(get.status, kh_engine::commands::CommandStatus::Supported);
+    let cluster = cat.commands.iter().find(|s| s.name == "CLUSTER").unwrap();
+    assert!(cluster.subcommands.iter().any(|s| s.name == "CLUSTER SHARDS"));
+    assert!(e.catalog_identity(&c).unwrap().is_some_and(|i| i.contains("|8.")));
+}

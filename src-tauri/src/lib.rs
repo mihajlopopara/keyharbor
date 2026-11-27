@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use kh_engine::activity::ActivityEntry;
+use kh_engine::commands::{CommandCatalog, ServerCommands};
 use kh_engine::conn::{diagnose, DiagResult};
 use kh_engine::console::ConsoleInfo;
 use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
@@ -602,6 +603,64 @@ async fn sentinel_failover(
     state.engine.sentinel_failover(&connection_id).await
 }
 
+/// Command catalog of an open connection. Without `refresh`, the session's
+/// catalog (or the cached server data for this profile/server/version) is
+/// reused; with it, `COMMAND`/`COMMAND DOCS` are fetched again.
+#[tauri::command]
+async fn catalog_get(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+    refresh: bool,
+) -> CmdResult<CommandCatalog> {
+    state.check_owner(&window, &connection_id)?;
+    let engine = state.engine.clone();
+    if !refresh {
+        if let Some(c) = engine.current_catalog(&connection_id)? {
+            return Ok(c);
+        }
+    }
+    let identity = engine.catalog_identity(&connection_id)?;
+    let mut warnings = vec![];
+    let cached: Option<ServerCommands> = match (&identity, refresh) {
+        (Some(id), false) => {
+            let id = id.clone();
+            state
+                .blocking(move |s, _| s.catalog_get(&id).map_err(storage_err))
+                .await
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).ok())
+        }
+        _ => None,
+    };
+    let (server, from_cache) = match cached {
+        Some(c) => (Some(c), true),
+        None => match engine.fetch_server_commands(&connection_id).await {
+            Ok(fresh) => {
+                if let Some(id) = identity {
+                    let profile_id = id.split('|').next().unwrap_or_default().to_string();
+                    let json = serde_json::to_string(&fresh).map_err(internal)?;
+                    // A cache write failure only costs a refetch next time.
+                    let _ = state
+                        .blocking(move |s, _| s.catalog_put(&id, &profile_id, &json).map_err(storage_err))
+                        .await;
+                }
+                (Some(fresh), false)
+            }
+            Err(e) if matches!(e.kind, ErrorKind::NotConnected | ErrorKind::Cancelled) => return Err(e),
+            Err(e) => {
+                warnings.push(format!(
+                    "COMMAND failed ({}); showing KeyHarbor's built-in command list",
+                    e.message
+                ));
+                (None, false)
+            }
+        },
+    };
+    engine.build_catalog(&connection_id, server, from_cache, warnings).await
+}
+
 #[tauri::command]
 fn activity_since(
     window: WebviewWindow,
@@ -704,6 +763,7 @@ pub fn run() {
             pubsub_poll,
             pubsub_close,
             activity_since,
+            catalog_get,
             topology,
             sentinel_failover,
             scripts_list,

@@ -1,10 +1,11 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { ipc } from '@/lib/ipc'
+import { useCatalogs } from './catalog'
 import type { SessionInfo } from '@/lib/bindings/SessionInfo'
 import type { ConnectionProfile } from '@/lib/bindings/ConnectionProfile'
 
-export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log' | 'topology'
+export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log' | 'topology' | 'commands'
 
 export interface OpenTab {
   tabId: string
@@ -13,6 +14,8 @@ export interface OpenTab {
   /** Database used by this tab's key browser. Never changed by commands. */
   db: number
   view: WorkspaceView
+  /** Command to show in the Commands tab (set by the console's help bar). */
+  commandFocus?: string | null
 }
 
 /** `null` active tab = the Connections home screen. */
@@ -34,6 +37,7 @@ export const useConnections = defineStore('connections', () => {
     if (!tab) return
     tabs.value = tabs.value.filter((t) => t.tabId !== tabId)
     if (activeTabId.value === tabId) activeTabId.value = tabs.value[tabs.value.length - 1]?.tabId ?? null
+    useCatalogs().forget(tab.session.connection_id)
     // Releases the connection and cancels its requests, consoles and subscriptions.
     await ipc.connectionClose(tab.session.connection_id).catch(() => undefined)
   }

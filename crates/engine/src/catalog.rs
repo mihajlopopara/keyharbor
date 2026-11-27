@@ -5,10 +5,10 @@
 //! session isolation, blocking detection — never depend on introspection being
 //! permitted. Anything not listed here is `Unknown` and is treated as unsafe.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum Risk {
@@ -23,7 +23,7 @@ pub enum Risk {
 }
 
 /// How a command interacts with connection state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 #[ts(export)]
 pub enum SessionKind {
@@ -37,7 +37,7 @@ pub enum SessionKind {
     Subscription,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct Classification {
     pub risk: Risk,
@@ -398,6 +398,24 @@ pub fn classify(args: &[Vec<u8>]) -> Classification {
         SessionKind::Shared
     };
     Classification { risk, session }
+}
+
+/// Every command name the local table knows (sorted, unique). The server
+/// catalog marks the ones a server lacks as `unsupported`.
+pub fn known_commands() -> impl Iterator<Item = &'static str> {
+    let mut all: Vec<&'static str> = READ
+        .iter()
+        .chain(WRITE)
+        .chain(ADMIN)
+        .chain(BLOCKING)
+        .chain(STATEFUL)
+        .chain(SUBSCRIPTION)
+        .chain(["XREAD"].iter())
+        .copied()
+        .collect();
+    all.sort_unstable();
+    all.dedup();
+    all.into_iter()
 }
 
 /// Read-only mode gate. Only verified reads pass; unknown commands are rejected.

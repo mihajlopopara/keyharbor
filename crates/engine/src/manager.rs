@@ -19,7 +19,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
-use crate::catalog::{self, Classification, Risk, SessionKind};
+use crate::catalog::{Classification, Risk, SessionKind};
 use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Resp, Secrets, Topology};
@@ -50,6 +50,8 @@ pub struct ServerSummary {
     pub role: Option<String>,
     pub databases: Option<u32>,
     pub resp3: bool,
+    /// Loaded modules as `name@version`, from INFO modules (empty when none or unknown).
+    pub modules: Vec<String>,
     /// Introspection steps that were refused (e.g. INFO forbidden by ACL).
     pub warnings: Vec<String>,
 }
@@ -116,9 +118,9 @@ pub struct PipelineResponse {
     pub duration_ms: f64,
 }
 
-struct Session {
+pub(crate) struct Session {
     id: String,
-    profile: ConnectionProfile,
+    pub(crate) profile: ConnectionProfile,
     secrets: Secrets,
     /// SSH tunnel; all Redis connections of this session go through it.
     tunnel: Option<crate::ssh::SshTunnel>,
@@ -126,8 +128,14 @@ struct Session {
     shared: Mutex<HashMap<u32, MultiplexedConnection>>,
     permits: Arc<Semaphore>,
     state: Mutex<ConnState>,
-    server: Mutex<ServerSummary>,
+    pub(crate) server: Mutex<ServerSummary>,
     closed: CancellationToken,
+    /// Server flags per command from the catalog (D25), once loaded.
+    pub(crate) server_flags: RwLock<Option<Arc<HashMap<String, crate::commands::ServerFlags>>>>,
+    /// Last built command catalog.
+    pub(crate) catalog: Mutex<Option<crate::commands::CommandCatalog>>,
+    /// Commands the server refused with NOPERM during this session (`config|set`).
+    pub(crate) refused: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Session {
@@ -224,6 +232,12 @@ impl Session {
     fn drop_shared(&self, db: u32) {
         self.shared.lock().unwrap().remove(&db);
     }
+
+    /// Local classification, refined by the server catalog when loaded (D25).
+    pub(crate) fn classify(&self, args: &[Vec<u8>]) -> Classification {
+        let flags = self.server_flags.read().unwrap().clone();
+        crate::commands::classify_with_server(args, flags.as_deref().and_then(|f| crate::commands::lookup(f, args)))
+    }
 }
 
 struct OpHandle {
@@ -284,7 +298,7 @@ impl Engine {
         })
     }
 
-    fn session(&self, id: &str) -> EngineResult<Arc<Session>> {
+    pub(crate) fn session(&self, id: &str) -> EngineResult<Arc<Session>> {
         self.sessions
             .read()
             .unwrap()
@@ -354,6 +368,9 @@ impl Engine {
             state: Mutex::new(ConnState::Connecting),
             server: Mutex::new(ServerSummary::default()),
             closed: CancellationToken::new(),
+            server_flags: RwLock::new(None),
+            catalog: Mutex::new(None),
+            refused: Mutex::new(Default::default()),
             profile,
         });
         let summary = match &session.backend {
@@ -583,6 +600,7 @@ impl Engine {
     }
 
     fn log(&self, connection_id: &str, db: u32, cmds: &[Vec<Vec<u8>>], started: Instant, err: Option<&EngineError>) {
+        self.note_error(connection_id, err);
         self.activity.record(
             connection_id,
             db,
@@ -607,10 +625,10 @@ impl Engine {
         if args.is_empty() || args[0].is_empty() {
             return Err(EngineError::new(ErrorKind::InvalidInput, "empty command"));
         }
-        let class = catalog::classify(&args);
+        let class = session.classify(&args);
         let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
 
-        if session.profile.read_only && !catalog::allowed_in_read_only(&args) {
+        if session.profile.read_only && class.risk != Risk::Read {
             return Err(EngineError::new(
                 ErrorKind::ReadOnlyMode,
                 format!("{name} is not a verified read-only command; blocked by this connection's read-only mode"),
@@ -839,13 +857,13 @@ impl Engine {
                 return Err(EngineError::new(ErrorKind::InvalidInput, "empty command in pipeline"));
             }
             let name = String::from_utf8_lossy(&args[0]).to_ascii_uppercase();
-            if session.profile.read_only && !catalog::allowed_in_read_only(args) {
+            let class = session.classify(args);
+            if session.profile.read_only && class.risk != Risk::Read {
                 return Err(EngineError::new(
                     ErrorKind::ReadOnlyMode,
                     format!("{name} is not a verified read-only command; blocked by this connection's read-only mode"),
                 ));
             }
-            let class = catalog::classify(args);
             if class.session != SessionKind::Shared {
                 return Err(EngineError::new(
                     ErrorKind::SessionRequired,
@@ -1055,6 +1073,11 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
             EngineError::from_redis(&e, false).message
         )),
     }
+    match redis::cmd("INFO").arg("modules").query_async::<redis::Value>(con).await {
+        Ok(redis::Value::BulkString(b)) => s.modules = parse_modules(&String::from_utf8_lossy(&b)),
+        Ok(redis::Value::VerbatimString { text, .. }) => s.modules = parse_modules(&text),
+        _ => {} // INFO server already reported a refusal
+    }
     match redis::cmd("INFO")
         .arg("replication")
         .query_async::<redis::Value>(con)
@@ -1092,10 +1115,34 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
     s
 }
 
+/// `module:name=search,ver=80205,…` lines → `search@80205`, sorted.
+pub(crate) fn parse_modules(info: &str) -> Vec<String> {
+    let mut out: Vec<String> = info
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("module:"))
+        .filter_map(|l| {
+            let field = |k: &str| l.split(',').find_map(|kv| kv.strip_prefix(k)?.strip_prefix('='));
+            Some(format!("{}@{}", field("name")?, field("ver").unwrap_or("?")))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 fn val_str(v: &redis::Value) -> Option<String> {
     match v {
         redis::Value::BulkString(b) => Some(String::from_utf8_lossy(b).into_owned()),
         redis::Value::SimpleString(s) => Some(s.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn modules_from_info() {
+        let info = "# Modules\r\nmodule:name=vectorset,ver=1,api=1,filters=0,usedby=[],using=[],options=[]\r\nmodule:name=search,ver=80205,api=1,filters=0\r\n";
+        assert_eq!(super::parse_modules(info), ["search@80205", "vectorset@1"]);
+        assert!(super::parse_modules("# Modules\r\n").is_empty());
     }
 }

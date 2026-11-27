@@ -75,6 +75,21 @@ shot 6-pubsub
 grep -q "PSUBSCRIBE" <(redis-cli -h "$host" CLIENT LIST) || redis-cli -h "$host" PUBSUB NUMPAT | grep -q '^[1-9]' || fail "no pattern subscriber"
 echo "ok: Pub/Sub pattern subscriber active"
 
+# ---- 4b. Command catalog: syntax help in the console, Commands tab, SQLite cache.
+xdotool key ctrl+2; sleep 1                                       # Console view
+xdotool mousemove 700 150 click 1; sleep 0.3
+xdotool key ctrl+End Return
+xdotool type --delay 40 'config get '; sleep 1; xdotool key Escape; sleep 0.5
+shot 6b-console-help
+xdotool key ctrl+7; sleep 3                                       # Commands view
+shot 6c-commands
+xdotool mousemove 130 86 click 1; xdotool type --delay 40 'set'; sleep 1
+xdotool mousemove 150 146 click 1; sleep 1                        # first match
+shot 6d-commands-detail
+n=$(sqlite3 "$db" "select count(*) from command_catalog")
+[ "$n" -ge 1 ] || fail "command catalog not cached in SQLite"
+echo "ok: command catalog loaded and cached ($n entry)"
+
 # ---- 5. SSH (optional): unknown host → trust → keys through the tunnel.
 if [ -n "$ssh_host" ]; then
   pkill -x keyharbor || true; sleep 1
