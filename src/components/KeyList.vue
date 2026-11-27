@@ -199,10 +199,10 @@ watch(
         <Button icon="pi pi-refresh" text size="small" aria-label="Rescan" v-tooltip.bottom="'Rescan'" @click="restart" />
       </div>
     </div>
-    <div class="flex h-[24px] items-center gap-2 border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
-      <span class="w-12">Type</span>
-      <span>Key</span>
-      <span class="flex items-center gap-px rounded p-px" style="background: var(--kh-badge-bg)" role="radiogroup" aria-label="Group keys">
+    <!-- The grouping switch sits over the key column (it replaces a "Key" label so the row fits next to Node + TTL). -->
+    <div class="flex h-[24px] items-center gap-1.5 overflow-hidden border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
+      <span class="w-12 shrink-0">Type</span>
+      <span class="flex shrink-0 items-center gap-px rounded p-px" style="background: var(--kh-badge-bg)" role="radiogroup" aria-label="Group keys">
         <button
           v-for="m in groupModes"
           :key="m.value"
@@ -234,8 +234,11 @@ watch(
         <button type="button" class="hover:text-[var(--kh-text)]" aria-label="Collapse all" v-tooltip.bottom="'Collapse all'" @click="setAllOpen(false)"><i class="pi pi-minus-circle text-[10px]" /></button>
       </template>
       <span class="flex-1" />
-            <span v-if="isCluster" class="w-12">Node</span>
-      <span class="w-14 text-right">TTL</span>
+      <!-- Same 8 px gaps as the rows (kh-row) so the columns line up. -->
+      <span class="flex shrink-0 items-center gap-2 pl-0.5">
+        <span v-if="isCluster" class="w-12">Node</span>
+        <span class="w-14 text-right">TTL</span>
+      </span>
     </div>
     <div class="min-h-0 flex-1">
       <VirtualScroller v-if="rows.length" :items="rows" :item-size="22" class="h-full" scroll-height="100%" role="tree" aria-label="Keys" :pt="{ content: { style: 'width: 100%' } }">

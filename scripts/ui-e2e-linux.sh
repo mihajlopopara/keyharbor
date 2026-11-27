@@ -58,10 +58,12 @@ xdotool mousemove 150 236 click 1; sleep 1                        # open "user" 
 xdotool mousemove 700 500; sleep 0.5                              # let the folder's tooltip close
 xdotool mousemove 150 258 click 1; sleep 2                        # user:1 inside it
 shot 4-key-detail
-xdotool mousemove 152 146 click 1; sleep 1                        # group by hash tag
+xdotool mousemove 120 146 click 1; sleep 1                        # group by hash tag
+sqlite3 "$db" "select value from settings where key='ui.keys.grouping'" | grep -q '"mode":"hashtag"' || fail "hash-tag grouping not selected/remembered"
 xdotool mousemove 150 170 click 1; sleep 1                        # open {cart:9}
 shot 4b-keys-hashtag
-xdotool mousemove 129 146 click 1; sleep 1                        # back to folders
+xdotool mousemove 97 146 click 1; sleep 1                         # back to folders
+echo "ok: key tree (folders → user:1) and hash-tag groups"
 
 # ---- 3. Console: lowercase input is uppercased; binary + big integers roundtrip.
 xdotool key ctrl+2; sleep 3                                       # Console view
