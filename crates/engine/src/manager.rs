@@ -252,6 +252,7 @@ pub struct Engine {
     pub activity: crate::activity::ActivityLog,
     pub(crate) consoles: crate::console::Consoles,
     pub(crate) pubsubs: crate::pubsub::PubSubs,
+    pub(crate) bulk: crate::bulk::BulkState,
     known_hosts: RwLock<Option<crate::ssh::KnownHosts>>,
 }
 
@@ -283,6 +284,7 @@ impl Engine {
             activity: Default::default(),
             consoles: Default::default(),
             pubsubs: Default::default(),
+            bulk: Default::default(),
             known_hosts: RwLock::new(None),
         }
     }
@@ -497,6 +499,7 @@ impl Engine {
         s.set_state(ConnState::Disconnected);
         self.consoles_close_for(connection_id);
         self.pubsubs_close_for(connection_id);
+        self.bulk_close_for(connection_id);
         for op in self.ops.lock().unwrap().values() {
             if op.connection_id == connection_id {
                 op.token.cancel();

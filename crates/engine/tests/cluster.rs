@@ -370,3 +370,56 @@ async fn command_catalog_on_cluster() {
     assert!(cluster.subcommands.iter().any(|s| s.name == "CLUSTER SHARDS"));
     assert!(e.catalog_identity(&c).unwrap().is_some_and(|i| i.contains("|8.")));
 }
+
+#[tokio::test]
+async fn bulk_delete_on_all_primaries() {
+    let Some(seeds) = seeds() else { return };
+    let e = Engine::new();
+    let c = e
+        .connect(cluster_profile(&seeds), Default::default())
+        .await
+        .unwrap()
+        .connection_id;
+    let p = format!("kh:test:clbulk:{}", rid());
+    for i in 0..300 {
+        run(&e, &c, NodeTarget::Auto, &["SET", &format!("{p}:{i}"), "v"])
+            .await
+            .unwrap();
+    }
+    let plan = e
+        .bulk_plan(kh_engine::bulk::BulkPlanRequest {
+            request_id: rid(),
+            connection_id: c.clone(),
+            db: None,
+            pattern: Arg::Text { text: format!("{p}:*") },
+            type_filter: None,
+            max_keys: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(plan.total, 300.0);
+    assert_eq!(
+        plan.by_node.len(),
+        3,
+        "keys spread over the three primaries: {:?}",
+        plan.by_node
+    );
+    let r = e
+        .bulk_run(kh_engine::bulk::BulkRunRequest {
+            request_id: rid(),
+            connection_id: c.clone(),
+            plan_id: plan.plan_id,
+            action: kh_engine::bulk::BulkAction::Delete,
+            batch_size: Some(64),
+        })
+        .await
+        .unwrap();
+    assert_eq!((r.done, r.failed), (300.0, 0.0), "{r:?}");
+    for i in [0, 150, 299] {
+        let v = run(&e, &c, NodeTarget::Auto, &["EXISTS", &format!("{p}:{i}")])
+            .await
+            .unwrap()
+            .value;
+        assert!(matches!(v, RValue::Int { ref v } if v == "0"), "{v:?}");
+    }
+}

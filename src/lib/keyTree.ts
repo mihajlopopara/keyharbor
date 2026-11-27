@@ -4,8 +4,8 @@
 // Works on the keys loaded so far; SCAN order is not a global order, so
 // folders and keys are sorted here, and counts are "loaded", not totals.
 import type { KeyEntry } from './bindings/KeyEntry'
-import { b64ToBytes, bytesToB64 } from './bytes'
-import { displayBytes } from './keys'
+import { b64ToBytes, bytesToB64, tryUtf8 } from './bytes'
+import { displayBytes, globEscape } from './keys'
 
 export type GroupMode = 'flat' | 'namespace' | 'hashtag'
 
@@ -19,6 +19,14 @@ export interface FolderRow {
   open: boolean
   /** Hash-tag mode: slot shared by all keys of the group. */
   slot?: number
+  /**
+   * Namespace mode: SCAN MATCH pattern for every key under this folder on the
+   * server (`user:2:*`, glob characters escaped). `null` when a key name under
+   * it is binary, so its text form is not the real bytes.
+   */
+  pattern?: string | null
+  /** Namespace mode: full folder path as shown (`user:2`). */
+  path?: string
 }
 
 export interface KeyRow {
@@ -74,6 +82,10 @@ interface NamedKey {
 interface Node {
   name: string
   id: string
+  /** Namespace mode: folder path (segments joined by the separator). */
+  path?: string
+  /** A key below has a binary (escaped) name. */
+  binary?: boolean
   folders: Map<string, Node>
   keys: NamedKey[]
   count: number
@@ -97,21 +109,26 @@ export interface TreeOptions {
 /** Grouped keys; rebuilt when the keys, mode or separator change, not on folder clicks. */
 export interface TreeIndex {
   mode: GroupMode
+  separator: string
   flat: NamedKey[] | null
   root: Node
 }
+const separatorOf = (i: TreeIndex) => i.separator
 
 // Decoded names per key (base64), shared by rebuilds while a scan loads more pages.
-const nameCache = new Map<string, string>()
-function nameOf(e: KeyEntry): string {
+const nameCache = new Map<string, { name: string; text: boolean }>()
+function decoded(e: KeyEntry): { name: string; text: boolean } {
   let n = nameCache.get(e.key.b64)
   if (n === undefined) {
     if (nameCache.size > 500_000) nameCache.clear()
-    n = displayBytes(e.key)
+    const name = displayBytes(e.key)
+    // The shown name is the real bytes only for printable UTF-8.
+    n = { name, text: tryUtf8(b64ToBytes(e.key.b64)) === name }
     nameCache.set(e.key.b64, n)
   }
   return n
 }
+const nameOf = (e: KeyEntry) => decoded(e).name
 
 /** Folder ids of a key's ancestors (to reveal a selected key). */
 export function ancestorIds(name: string, opts: Pick<TreeOptions, 'mode' | 'separator'>, keyB64?: string): string[] {
@@ -130,7 +147,7 @@ export function ancestorIds(name: string, opts: Pick<TreeOptions, 'mode' | 'sepa
 export function buildIndex(entries: KeyEntry[], mode: GroupMode, separator: string): TreeIndex {
   const root = newNode('', '')
   if (mode === 'flat' || (mode === 'namespace' && !separator)) {
-    return { mode: 'flat', flat: entries.map((entry) => ({ entry, name: nameOf(entry), label: '' })), root }
+    return { mode: 'flat', separator, flat: entries.map((entry) => ({ entry, name: nameOf(entry), label: '' })), root }
   }
   if (mode === 'hashtag') {
     for (const entry of entries) {
@@ -147,25 +164,28 @@ export function buildIndex(entries: KeyEntry[], mode: GroupMode, separator: stri
       g.count++
       g.keys.push({ entry, name, label: name })
     }
-    return { mode, flat: null, root }
+    return { mode, separator, flat: null, root }
   }
   for (const entry of entries) {
-    const name = nameOf(entry)
+    const { name, text } = decoded(entry)
     const parts = name.split(separator)
     let node = root
     for (let i = 0; i < parts.length - 1; i++) {
       const seg = parts[i]!
       let child = node.folders.get(seg)
       if (!child) {
-        child = newNode(seg, FOLDER + parts.slice(0, i + 1).join(separator))
+        const path = parts.slice(0, i + 1).join(separator)
+        child = newNode(seg, FOLDER + path)
+        child.path = path
         node.folders.set(seg, child)
       }
       child.count++
+      if (!text) child.binary = true
       node = child
     }
     node.keys.push({ entry, name, label: parts[parts.length - 1]! })
   }
-  return { mode, flat: null, root }
+  return { mode, separator, flat: null, root }
 }
 
 function sortedFolders(node: Node, mode: GroupMode): Node[] {
@@ -186,7 +206,8 @@ export function visibleRows(index: TreeIndex, toggled: ReadonlySet<string>, defa
     for (const f of sortedFolders(node, index.mode)) {
       const open = defaultOpen !== toggled.has(f.id)
       const label = index.mode === 'namespace' && f.name === '' ? '(empty)' : f.name
-      rows.push({ kind: 'folder', id: f.id, label, depth, count: f.count, open, ...(f.slot !== undefined ? { slot: f.slot } : {}) })
+      const pattern = f.path === undefined ? undefined : f.binary ? null : `${globEscape(f.path + separatorOf(index))}*`
+      rows.push({ kind: 'folder', id: f.id, label, depth, count: f.count, open, ...(f.slot !== undefined ? { slot: f.slot } : {}), ...(pattern !== undefined ? { pattern } : {}), ...(f.path !== undefined ? { path: f.path } : {}) })
       if (open) walk(f, depth + 1)
     }
     for (const k of node.keys) rows.push({ kind: 'key', id: k.entry.key.b64, entry: k.entry, name: k.name, label: k.label === '' ? '(empty)' : k.label, depth })

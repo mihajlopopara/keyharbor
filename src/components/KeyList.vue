@@ -6,6 +6,8 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } f
 import InputText from 'primevue/inputtext'
 import Select from 'primevue/select'
 import Button from 'primevue/button'
+import ContextMenu from 'primevue/contextmenu'
+import BulkDialog, { type BulkKind } from './BulkDialog.vue'
 import VirtualScroller from 'primevue/virtualscroller'
 import type { KeyEntry } from '@/lib/bindings/KeyEntry'
 import type { EngineError } from '@/lib/bindings/EngineError'
@@ -171,6 +173,39 @@ const folderCount = computed(() => rows.value.filter((r) => r.kind === 'folder')
 const nodeOf = (r: TreeRow) => (r.kind === 'key' ? r.entry.node : null)
 const selectedEntry = computed(() => keys.value.find((k) => k.key.b64 === props.selected) ?? null)
 
+/** Tree indentation per level (px). */
+const INDENT = 16
+
+// Bulk actions: on a folder (its server-side pattern) or on everything matching the search.
+const bulk = ref<{ pattern: string; source: string; action: BulkKind } | null>(null)
+const folderMenu = ref<InstanceType<typeof ContextMenu> | null>(null)
+const menuFolder = ref<{ pattern: string; label: string } | null>(null)
+const bulkItems = (open: (a: BulkKind) => void) => [
+  { label: 'Delete keys…', icon: 'pi pi-trash', command: () => open('delete') },
+  { label: 'Set TTL…', icon: 'pi pi-clock', command: () => open('expire') },
+  { label: 'Remove TTL…', icon: 'pi pi-eraser', command: () => open('persist') },
+]
+const folderMenuItems = computed(() =>
+  bulkItems((action) => {
+    if (menuFolder.value) bulk.value = { pattern: menuFolder.value.pattern, source: `folder ${menuFolder.value.label}`, action }
+  }),
+)
+function openFolderMenu(e: MouseEvent, row: TreeRow) {
+  if (row.kind !== 'folder' || !row.pattern) return
+  menuFolder.value = { pattern: row.pattern, label: row.path ?? row.label }
+  folderMenu.value?.show(e)
+}
+const searchMenu = ref<InstanceType<typeof ContextMenu> | null>(null)
+const searchMenuItems = computed(() =>
+  bulkItems((action) => {
+    bulk.value = { pattern: toPattern(search.value), source: `search "${search.value.trim()}"`, action }
+  }),
+)
+function onBulkClose(changed: boolean) {
+  bulk.value = null
+  if (changed) restart()
+}
+
 // Reveal a key selected from outside (created, opened) inside closed folders.
 watch(
   () => props.selected,
@@ -196,12 +231,13 @@ watch(
         <Button label="Delete" icon="pi pi-trash" size="small" severity="secondary" :disabled="!selectedEntry" @click="selectedEntry && emit('delete', selectedEntry)" />
         <span class="flex-1" />
         <Select v-model="typeFilter" :options="typeOptions" option-label="label" option-value="value" size="small" class="w-28" aria-label="Type filter" />
+        <Button v-if="search.trim()" icon="pi pi-list-check" text size="small" aria-label="Bulk action on search results" v-tooltip.bottom="'Bulk action on every key matching the search (preview first)'" @click="searchMenu?.show($event)" />
         <Button icon="pi pi-refresh" text size="small" aria-label="Rescan" v-tooltip.bottom="'Rescan'" @click="restart" />
       </div>
     </div>
     <!-- The grouping switch sits over the key column (it replaces a "Key" label so the row fits next to Node + TTL). -->
     <div class="flex h-[24px] items-center gap-1.5 overflow-hidden border-b kh-border px-2 font-semibold kh-muted text-[11px]" style="background: var(--kh-toolbar)">
-      <span class="w-12 shrink-0">Type</span>
+      <span v-if="groupMode === 'flat'" class="w-12 shrink-0">Type</span>
       <span class="flex shrink-0 items-center gap-px rounded p-px" style="background: var(--kh-badge-bg)" role="radiogroup" aria-label="Group keys">
         <button
           v-for="m in groupModes"
@@ -252,15 +288,26 @@ watch(
             :aria-level="item.depth + 1"
             :title="`${item.count.toLocaleString()} loaded ${item.count === 1 ? 'key' : 'keys'}${complete ? '' : ' (scan not complete: more may exist)'}${item.slot !== undefined ? ` · slot ${item.slot}` : ''}`"
             @click="toggleFolder(item.id)"
+            @contextmenu.prevent="openFolderMenu($event, item)"
           >
-            <span class="w-12 shrink-0" />
-            <span class="flex min-w-0 flex-1 items-center gap-1" :style="{ paddingLeft: `${item.depth * 12}px` }">
-              <i class="pi kh-muted w-3 shrink-0 text-[8px]" :class="item.open ? 'pi-chevron-down' : 'pi-chevron-right'" />
+            <span class="flex min-w-0 flex-1 items-center gap-1">
+              <span class="kh-indent shrink-0 self-stretch" :style="{ width: `${item.depth * INDENT}px` }" />
+              <i class="pi kh-muted w-3 shrink-0 text-center text-[8px]" :class="item.open ? 'pi-chevron-down' : 'pi-chevron-right'" />
               <i class="pi shrink-0 text-[10.5px]" :class="groupMode === 'hashtag' ? 'pi-hashtag' : item.open ? 'pi-folder-open' : 'pi-folder'" style="color: var(--kh-t-string)" />
               <span class="kh-mono min-w-0 truncate font-semibold">{{ item.label }}</span>
               <span class="kh-muted shrink-0 rounded px-1 text-[9.5px] tabular-nums" style="background: var(--kh-badge-bg)">{{ item.count.toLocaleString() }}{{ complete ? '' : '+' }}</span>
               <span v-if="item.slot !== undefined" class="kh-muted shrink-0 text-[10px]">slot {{ item.slot }}</span>
             </span>
+            <button
+              v-if="item.pattern"
+              type="button"
+              class="kh-folder-actions kh-muted shrink-0 rounded px-1 hover:text-[var(--kh-text)]"
+              :aria-label="`Bulk actions for ${item.label}`"
+              v-tooltip.left="'Bulk actions on every key in this folder'"
+              @click.stop="openFolderMenu($event, item)"
+            >
+              <i class="pi pi-ellipsis-h text-[10px]" />
+            </button>
           </div>
           <div
             v-else
@@ -272,8 +319,17 @@ watch(
             :aria-selected="item.id === selected"
             @click="emit('select', item.entry)"
           >
-            <span class="w-12 shrink-0 text-[10px] font-semibold uppercase" :style="{ color: typeColor(item.entry.key_type) }">{{ item.entry.key_type ?? 'gone' }}</span>
-            <span class="kh-mono min-w-0 flex-1 truncate" :style="{ paddingLeft: item.depth ? `${item.depth * 12 + 16}px` : undefined }" :title="item.name">{{ item.label }}</span>
+            <!-- Flat list: Type column. Tree: indent, then the type beside the name (aligned with sibling folder icons). -->
+            <template v-if="groupMode === 'flat'">
+              <span class="w-12 shrink-0 text-[10px] font-semibold uppercase" :style="{ color: typeColor(item.entry.key_type) }">{{ item.entry.key_type ?? 'gone' }}</span>
+              <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.label }}</span>
+            </template>
+            <span v-else class="flex min-w-0 flex-1 items-center gap-1">
+              <span class="kh-indent shrink-0 self-stretch" :style="{ width: `${item.depth * INDENT}px` }" />
+              <span class="w-3 shrink-0" />
+              <span class="w-12 shrink-0 text-[9.5px] font-semibold uppercase" :style="{ color: typeColor(item.entry.key_type) }">{{ item.entry.key_type ?? 'gone' }}</span>
+              <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.label }}</span>
+            </span>
             <span v-if="isCluster" class="kh-mono kh-muted w-12 shrink-0 truncate text-[10.5px]" :title="nodeOf(item) ?? ''">{{ nodeOf(item) ? nodeLabel(nodeOf(item)!) : '' }}</span>
             <span class="kh-muted w-14 shrink-0 text-right text-[10.5px]">{{ formatTtl(item.entry.ttl_ms) }}</span>
           </div>
@@ -299,5 +355,18 @@ watch(
         <button type="button" class="underline" @click="scan(Number.MAX_SAFE_INTEGER)">Load all</button>
       </template>
     </div>
+    <ContextMenu ref="folderMenu" :model="folderMenuItems" />
+    <ContextMenu ref="searchMenu" :model="searchMenuItems" />
+    <BulkDialog v-if="bulk" :tab="tab" :pattern="bulk.pattern" :source="bulk.source" :type-filter="typeFilter === 'all' ? null : typeFilter" :initial-action="bulk.action" @close="onBulkClose" />
   </div>
 </template>
+
+<style scoped>
+/* Tree guides: one faint vertical line per ancestor level, like a file tree. */
+.kh-indent {
+  background-image: repeating-linear-gradient(to right, transparent 0 5px, var(--kh-border) 5px 6px, transparent 6px 16px);
+}
+/* Folder actions appear on hover/focus only, so rows stay quiet. */
+.kh-folder-actions { opacity: 0; }
+.kh-row:hover .kh-folder-actions, .kh-folder-actions:focus-visible { opacity: 1; }
+</style>

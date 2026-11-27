@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bulk-discard"
+description = "Enables the bulk_discard command without any pre-configured scope."
+commands.allow = ["bulk_discard"]
+
+[[permission]]
+identifier = "deny-bulk-discard"
+description = "Denies the bulk_discard command without any pre-configured scope."
+commands.deny = ["bulk_discard"]

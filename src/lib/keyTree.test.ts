@@ -87,6 +87,17 @@ describe('key tree', () => {
     expect(ancestorIds('{user:1}:a', { mode: 'hashtag', separator: ':' }, tagged.key.b64)).toEqual([rows[2]!.id])
   })
 
+  it('gives each folder an escaped SCAN pattern for bulk actions, none for binary names', () => {
+    const rows = buildRows(['app:a*b:1', 'app:a*b:2', 'x[1]:k', 'plain'].map(entry).concat(entry(new Uint8Array([0x62, 0x3a, 0xff]))), opts())
+    const folder = (label: string) => rows.find((r) => r.kind === 'folder' && r.label === label) as { pattern?: string | null }
+    expect(folder('app').pattern).toBe('app:*')
+    expect(folder('a*b').pattern).toBe('app:a\\*b:*')
+    expect(folder('x[1]').pattern).toBe('x\\[1\\]:*')
+    expect(folder('b').pattern).toBeNull()
+    // Hash-tag groups have no folder pattern.
+    expect(buildRows([entry('{t}:a')], opts({ mode: 'hashtag' }))[0]).not.toHaveProperty('pattern')
+  })
+
   it('flat mode is the scan order unchanged', () => {
     expect(buildRows(keys, opts({ mode: 'flat' })).map((r) => (r as { name: string }).name)).toEqual(keys.map((_, i) => ['user:2:profile', 'user:10:profile', 'user:2:orders', 'session:abc', 'plain', 'user:1'][i]))
   })

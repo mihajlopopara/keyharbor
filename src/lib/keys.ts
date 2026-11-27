@@ -17,6 +17,11 @@ export function displayBytes(blob: Blob): string {
 
 export const sameBlob = (a: Blob, b: Blob) => a.b64 === b.b64
 
+/** Escapes glob characters so SCAN MATCH treats the text literally. */
+export function globEscape(s: string): string {
+  return s.replace(/[\\*?[\]]/g, (c) => `\\${c}`)
+}
+
 /** SCAN MATCH pattern from a search box: plain text means "contains". */
 export function toPattern(input: string): string {
   const s = input.trim()

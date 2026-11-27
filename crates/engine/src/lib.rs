@@ -2,6 +2,7 @@
 //! testable without Tauri.
 
 pub mod activity;
+pub mod bulk;
 pub mod catalog;
 pub mod commands;
 pub mod conn;

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use kh_engine::activity::ActivityEntry;
+use kh_engine::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
 use kh_engine::commands::{CommandCatalog, ServerCommands};
 use kh_engine::conn::{diagnose, DiagResult};
 use kh_engine::console::ConsoleInfo;
@@ -603,6 +604,36 @@ async fn sentinel_failover(
     state.engine.sentinel_failover(&connection_id).await
 }
 
+/// Preview of a bulk operation: every key matching the pattern (stored as a plan).
+#[tauri::command]
+async fn bulk_plan(window: WebviewWindow, state: State<'_, AppState>, req: BulkPlanRequest) -> CmdResult<BulkPlan> {
+    state.check_owner(&window, &req.connection_id)?;
+    state.engine.bulk_plan(req).await
+}
+
+/// Runs an action on the keys of a plan (once). Cancel with `cancel(request_id)`.
+#[tauri::command]
+async fn bulk_run(window: WebviewWindow, state: State<'_, AppState>, req: BulkRunRequest) -> CmdResult<BulkReport> {
+    state.check_owner(&window, &req.connection_id)?;
+    state.engine.bulk_run(req).await
+}
+
+#[tauri::command]
+fn bulk_progress(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> CmdResult<Option<BulkProgress>> {
+    require_main(&window)?;
+    Ok(state.engine.bulk_progress(&request_id))
+}
+
+#[tauri::command]
+fn bulk_discard(window: WebviewWindow, state: State<'_, AppState>, plan_id: String) -> CmdResult<bool> {
+    require_main(&window)?;
+    Ok(state.engine.bulk_discard(&plan_id))
+}
+
 /// Command catalog of an open connection. Without `refresh`, the session's
 /// catalog (or the cached server data for this profile/server/version) is
 /// reused; with it, `COMMAND`/`COMMAND DOCS` are fetched again.
@@ -764,6 +795,10 @@ pub fn run() {
             pubsub_close,
             activity_since,
             catalog_get,
+            bulk_plan,
+            bulk_run,
+            bulk_progress,
+            bulk_discard,
             topology,
             sentinel_failover,
             scripts_list,

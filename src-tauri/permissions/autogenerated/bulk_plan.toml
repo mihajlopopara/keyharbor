@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bulk-plan"
+description = "Enables the bulk_plan command without any pre-configured scope."
+commands.allow = ["bulk_plan"]
+
+[[permission]]
+identifier = "deny-bulk-plan"
+description = "Denies the bulk_plan command without any pre-configured scope."
+commands.deny = ["bulk_plan"]

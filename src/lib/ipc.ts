@@ -10,6 +10,11 @@ import type { EngineError } from './bindings/EngineError'
 import type { ExecRequest } from './bindings/ExecRequest'
 import type { ExecResponse } from './bindings/ExecResponse'
 import type { ActivityEntry } from './bindings/ActivityEntry'
+import type { BulkPlan } from './bindings/BulkPlan'
+import type { BulkPlanRequest } from './bindings/BulkPlanRequest'
+import type { BulkProgress } from './bindings/BulkProgress'
+import type { BulkReport } from './bindings/BulkReport'
+import type { BulkRunRequest } from './bindings/BulkRunRequest'
 import type { CommandCatalog } from './bindings/CommandCatalog'
 import type { ConsoleInfo } from './bindings/ConsoleInfo'
 import type { ConsoleRun } from './bindings/ConsoleRun'
@@ -82,6 +87,10 @@ export const ipc = {
     call<void>('pubsub_subscribe', { pubsubId, channels, patterns, subscribe }),
   pubsubPoll: (pubsubId: string, afterSeq: number) => call<PubSubPoll>('pubsub_poll', { pubsubId, afterSeq }),
   pubsubClose: (pubsubId: string) => call<boolean>('pubsub_close', { pubsubId }),
+  bulkPlan: (req: BulkPlanRequest) => call<BulkPlan>('bulk_plan', { req }),
+  bulkRun: (req: BulkRunRequest) => call<BulkReport>('bulk_run', { req }),
+  bulkProgress: (requestId: string) => call<BulkProgress | null>('bulk_progress', { requestId }),
+  bulkDiscard: (planId: string) => call<boolean>('bulk_discard', { planId }),
   catalogGet: (connectionId: string, refresh: boolean) => call<CommandCatalog>('catalog_get', { connectionId, refresh }),
   activitySince: (connectionId: string | null, afterSeq: number) => call<ActivityEntry[]>('activity_since', { connectionId, afterSeq }),
   scriptsList: () => call<SavedScript[]>('scripts_list'),
