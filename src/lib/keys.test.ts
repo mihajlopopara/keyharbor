@@ -38,3 +38,14 @@ describe('key helpers', () => {
     expect(describeDb(undefined)).toBe('empty')
   })
 })
+
+import { liveTtl } from './ttl'
+describe('live TTL', () => {
+  it('counts down from the snapshot, stops at 0, keeps -1/-2', () => {
+    expect(liveTtl(10_000, 1_000, 4_000)).toBe(7_000)
+    expect(liveTtl(10_000, 1_000, 20_000)).toBe(0)
+    expect(liveTtl(10_000, 5_000, 4_000)).toBe(10_000) // clock before load: no negative elapsed
+    expect(liveTtl(-1, 0, 99_999)).toBe(-1)
+    expect(liveTtl(-2, 0, 99_999)).toBe(-2)
+  })
+})

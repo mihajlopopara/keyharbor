@@ -15,11 +15,19 @@ import { errorKindLabel, ipc } from '@/lib/ipc'
 import { argText, displayBytes, formatTtl, KEY_TYPES, toPattern, typeColor } from '@/lib/keys'
 import type { OpenTab } from '@/stores/connections'
 import { ancestorIds, buildIndex, visibleRows, type GroupMode, type TreeRow } from '@/lib/keyTree'
+import { liveTtl, useNow } from '@/lib/ttl'
 
 const props = defineProps<{ tab: OpenTab; selected: string | null }>()
 const emit = defineEmits<{ select: [KeyEntry]; add: []; delete: [KeyEntry] }>()
 
 const PAGE_TARGET = 500
+// TTLs count down live: snapshot from the scan minus the time since it was read.
+const now = useNow()
+const loadedAt = new Map<string, number>()
+function ttlText(e: KeyEntry): string {
+  const ms = liveTtl(e.ttl_ms, loadedAt.get(e.key.b64) ?? now.value, now.value)
+  return e.ttl_ms >= 0 && ms === 0 ? 'expired' : formatTtl(ms)
+}
 const keys = ref<KeyEntry[]>([])
 const seen = new Set<string>()
 const cursor = ref('0')
@@ -84,9 +92,11 @@ async function scan(target: number) {
         type_filter: typeFilter.value === 'all' ? null : typeFilter.value,
       })
       if (gen !== generation) return
+      const at = Date.now()
       for (const k of page.keys) {
         if (!seen.has(k.key.b64)) {
           seen.add(k.key.b64)
+          loadedAt.set(k.key.b64, at)
           keys.value.push(k)
         }
       }
@@ -107,6 +117,7 @@ function restart() {
   generation++
   keys.value = []
   seen.clear()
+  loadedAt.clear()
   cursor.value = '0'
     complete.value = false
   topologyChanged.value = false
@@ -131,6 +142,7 @@ function patch(entry: KeyEntry | null, removedB64?: string) {
     seen.delete(removedB64)
   }
   if (entry) {
+    loadedAt.set(entry.key.b64, Date.now())
     const i = keys.value.findIndex((k) => k.key.b64 === entry.key.b64)
     if (i >= 0) keys.value[i] = entry
     else {
@@ -331,7 +343,7 @@ watch(
               <span class="kh-mono min-w-0 flex-1 truncate" :title="item.name">{{ item.label }}</span>
             </span>
             <span v-if="isCluster" class="kh-mono kh-muted w-12 shrink-0 truncate text-[10.5px]" :title="nodeOf(item) ?? ''">{{ nodeOf(item) ? nodeLabel(nodeOf(item)!) : '' }}</span>
-            <span class="kh-muted w-14 shrink-0 text-right text-[10.5px]">{{ formatTtl(item.entry.ttl_ms) }}</span>
+            <span class="w-14 shrink-0 text-right text-[10.5px] tabular-nums" :class="ttlText(item.entry) === 'expired' ? 'text-amber-600' : 'kh-muted'">{{ ttlText(item.entry) }}</span>
           </div>
         </template>
       </VirtualScroller>

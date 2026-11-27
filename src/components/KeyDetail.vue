@@ -17,6 +17,8 @@ import { errorKindLabel, ipc, isEngineError } from '@/lib/ipc'
 import { b64ToBytes, bytesToB64, tryUtf8 } from '@/lib/bytes'
 import { argBlob, argBytes, argText, displayBytes, formatBytes, formatTtl, KEY_TYPES, typeColor } from '@/lib/keys'
 import { checkCas, evalArgs, LUA, runAll, WriteConflict } from '@/lib/writes'
+import { liveTtl, useNow } from '@/lib/ttl'
+import { formatScore, SCORE_VIEWS, type ScoreView } from '@/lib/scoreTime'
 import type { OpenTab } from '@/stores/connections'
 import ByteEditor from './ByteEditor.vue'
 
@@ -46,6 +48,19 @@ const editingNew = ref(false)
 const stringValue = ref<Uint8Array>(new Uint8Array())
 const nameInput = ref('')
 const ttlInput = ref('')
+// Live TTL: the loaded PTTL minus the time since loading. The TTL box follows
+// it until the user types there; at 0 the key is re-read (it has expired).
+const now = useNow()
+const loadedAt = ref(Date.now())
+const ttlEdited = ref(false)
+const ttlFocused = ref(false)
+const liveMs = computed(() => (details.value ? liveTtl(details.value.ttl_ms, loadedAt.value, now.value) : -2))
+const ttlLabel = computed(() => (details.value && details.value.ttl_ms >= 0 && liveMs.value === 0 ? 'expired' : formatTtl(liveMs.value)))
+watch(liveMs, (ms, before) => {
+  if (!details.value || details.value.ttl_ms < 0) return
+  if (!ttlEdited.value && !ttlFocused.value) ttlInput.value = String(Math.ceil(ms / 1000))
+  if (ms === 0 && before !== 0 && !loading.value) load()
+})
 const streamFields = ref<{ f: string; v: string }[]>([{ f: '', v: '' }])
 
 const target = computed(() => ({ connectionId: props.tab.session.connection_id, db: props.tab.db }))
@@ -131,6 +146,8 @@ async function load(append = false) {
     if (v.kind === 'string') stringValue.value = b64ToBytes(v.value.b64)
     nameInput.value = displayBytes(d.key)
     ttlInput.value = d.ttl_ms >= 0 ? String(Math.ceil(d.ttl_ms / 1000)) : ''
+    loadedAt.value = Date.now()
+    ttlEdited.value = false
   } catch (e) {
     error.value = e as EngineError
   } finally {
@@ -310,8 +327,17 @@ async function deleteRow() {
   }
 }
 
+// Sorted sets: show scores as numbers or as dates (display only; remembered).
+const scoreView = ref<ScoreView>('auto')
+ipc.settingsGet('ui.zset.scoreView').then((v) => {
+  if (SCORE_VIEWS.some((o) => o.value === v)) scoreView.value = v as ScoreView
+}).catch(() => undefined)
+watch(scoreView, (v) => ipc.settingsSet('ui.zset.scoreView', v).catch(() => undefined))
+const anyDate = computed(() => type.value === 'zset' && rows.value.some((r) => r.score !== undefined && formatScore(r.score, scoreView.value, 0).isDate))
+const scorePreview = computed(() => (type.value === 'zset' && bufScore.value.trim() ? formatScore(bufScore.value.trim(), scoreView.value, now.value) : null))
+
 /** Width of the first column per type (index / score / field / id). */
-const firstCol = computed(() => ({ list: 'w-14', zset: 'w-24', stream: 'w-44', hash: 'w-56' })[type.value ?? ''] ?? 'w-56')
+const firstCol = computed(() => ({ list: 'w-14', zset: anyDate.value ? 'w-64' : 'w-24', stream: 'w-44', hash: 'w-56' })[type.value ?? ''] ?? 'w-56')
 
 const columns = computed(() => {
   switch (type.value) {
@@ -410,14 +436,14 @@ watch(
       <InputText v-model="nameInput" size="small" class="kh-mono min-w-0 flex-1" :disabled="readOnly || !nameEditable" :title="nameEditable ? 'Edit and press Enter to rename' : 'Binary key name — rename from the console'" aria-label="Key name" @keydown.enter="rename" />
       <span class="rounded px-1.5 text-[10px] font-bold uppercase text-white" :style="{ background: typeColor(type) }">{{ type ?? '—' }}</span>
       <span class="kh-label">TTL (s)</span>
-      <InputText v-model="ttlInput" size="small" class="w-20" placeholder="∞" :disabled="readOnly" aria-label="TTL seconds" @keydown.enter="saveTtl" />
+      <InputText v-model="ttlInput" size="small" class="w-20 tabular-nums" placeholder="∞" :disabled="readOnly" aria-label="TTL seconds" @input="ttlEdited = true" @focus="ttlFocused = true" @blur="ttlFocused = false" @keydown.enter="saveTtl" />
       <Button icon="pi pi-check" size="small" text aria-label="Apply TTL" v-tooltip.bottom="'Apply TTL (empty = no expiry)'" :disabled="readOnly" @click="saveTtl" />
       <Button icon="pi pi-refresh" size="small" text aria-label="Reload" v-tooltip.bottom="'Reload'" :loading="loading" @click="load()" />
       <Button icon="pi pi-trash" size="small" text severity="danger" aria-label="Delete key" v-tooltip.bottom="'Delete key'" :disabled="readOnly" @click="removeKey" />
     </div>
     <div v-if="details" class="kh-muted flex gap-4 border-b kh-border px-2 py-0.5 text-[10.5px]">
       <span>{{ details.key_type === 'string' ? 'size' : 'length' }}: {{ details.len?.toLocaleString() ?? '—' }}</span>
-      <span>TTL: {{ formatTtl(details.ttl_ms) }}</span>
+      <span :class="{ 'text-amber-600': ttlLabel === 'expired' }">TTL: {{ ttlLabel }}</span>
       <span>encoding: {{ details.encoding ?? '—' }}</span>
       <span>memory: {{ formatBytes(details.memory_bytes) }}</span>
       <span class="ml-auto">{{ details.duration_ms.toFixed(1) }} ms</span>
@@ -446,7 +472,13 @@ watch(
       <!-- Collections -->
       <div v-else class="flex min-h-0 flex-1 flex-col">
         <div class="flex h-[22px] items-center gap-2 border-b kh-border px-2 text-[11px] font-semibold kh-muted" style="background: var(--kh-toolbar)">
-          <span v-for="(c, i) in columns" :key="c" :class="i === columns.length - 1 ? 'flex-1' : [firstCol, 'shrink-0']">{{ c }}</span>
+          <span v-for="(c, i) in columns" :key="c" :class="i === columns.length - 1 ? 'flex-1' : [firstCol, 'shrink-0', type === 'zset' ? 'text-right pr-3' : '']">{{ c }}</span>
+          <template v-if="type === 'zset'">
+            <span class="font-normal">Score as</span>
+            <select v-model="scoreView" class="h-[18px] rounded border kh-border px-1 text-[10.5px] font-normal" style="background: var(--kh-panel); color: var(--kh-text)" aria-label="Show scores as" :title="SCORE_VIEWS.find((o) => o.value === scoreView)?.hint">
+              <option v-for="o in SCORE_VIEWS" :key="o.value" :value="o.value" :title="o.hint">{{ o.label }}</option>
+            </select>
+          </template>
         </div>
         <div class="min-h-0 flex-1 overflow-y-auto">
           <div
@@ -456,7 +488,16 @@ watch(
             :class="{ 'kh-selected': r.id === selectedRow }"
             @click="pick(r)"
           >
-            <span v-for="(c, i) in r.cells" :key="i" class="kh-mono truncate" :class="i === r.cells.length - 1 ? 'min-w-0 flex-1' : [firstCol, 'shrink-0', type === 'list' || type === 'zset' ? 'kh-muted text-right pr-3' : '']" :title="c">{{ c }}</span>
+            <template v-for="(c, i) in r.cells" :key="i">
+              <span v-if="type === 'zset' && i === 0" class="kh-mono shrink-0 truncate pr-3 text-right" :class="firstCol" :title="formatScore(c, scoreView, now).title">
+                <span v-if="formatScore(c, scoreView, now).isDate" class="inline-flex items-center justify-end gap-1">
+                  <i class="pi pi-clock text-[9px] kh-muted" />{{ formatScore(c, scoreView, now).text }}
+                  <span class="kh-muted inline-block w-14 text-left text-[10px]">{{ formatScore(c, scoreView, now).hint }}</span>
+                </span>
+                <span v-else class="kh-muted">{{ c }}</span>
+              </span>
+              <span v-else class="kh-mono truncate" :class="i === r.cells.length - 1 ? 'min-w-0 flex-1' : [firstCol, 'shrink-0', type === 'list' ? 'kh-muted text-right pr-3' : '']" :title="c">{{ c }}</span>
+            </template>
           </div>
           <div v-if="!rows.length" class="kh-muted p-3">Empty.</div>
           <button v-if="next" type="button" class="m-2 underline" :disabled="loadingMore" @click="load(true)">
@@ -497,7 +538,10 @@ watch(
               <ByteEditor v-if="type === 'hash'" v-model="bufB" label="Value" :rows="3" :readonly="readOnly" />
             </div>
             <div class="flex items-center gap-2">
-              <template v-if="type === 'zset'"><span class="kh-label">Score</span><InputText v-model="bufScore" size="small" class="w-32" placeholder="e.g. 1.5, -inf" /></template>
+              <template v-if="type === 'zset'">
+                <span class="kh-label">Score</span><InputText v-model="bufScore" size="small" class="kh-mono w-36" placeholder="e.g. 1.5, -inf" />
+                <span v-if="scorePreview?.isDate" class="kh-muted text-[11px]"><i class="pi pi-clock mr-1 text-[9px]" />{{ scorePreview.text }} · {{ scorePreview.hint }}</span>
+              </template>
               <span class="flex-1" />
               <template v-if="type === 'list' && editingNew">
                 <Button label="Push left" size="small" severity="secondary" :disabled="readOnly" @click="saveRow('left')" />
