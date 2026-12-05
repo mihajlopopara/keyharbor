@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-reveal-folder"
+description = "Enables the snapshot_reveal_folder command without any pre-configured scope."
+commands.allow = ["snapshot_reveal_folder"]
+
+[[permission]]
+identifier = "deny-snapshot-reveal-folder"
+description = "Denies the snapshot_reveal_folder command without any pre-configured scope."
+commands.deny = ["snapshot_reveal_folder"]

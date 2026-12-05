@@ -120,7 +120,7 @@ async fn redis8_catalog_has_docs_syntax_and_statuses() {
     assert_eq!(
         vcard.classification.risk,
         kh_engine::catalog::Risk::Read,
-        "server readonly flag (D25)"
+        "server readonly flag"
     );
     // Every command promoted to a read by server flags is keyed and not internal.
     for top in &cat.commands {

@@ -1,7 +1,8 @@
 //! Tauri shell: IPC commands, window ownership checks, startup.
 //! All Redis work is delegated to `kh-engine`; persistence to `kh-storage`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use kh_engine::activity::ActivityEntry;
@@ -13,6 +14,14 @@ use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
 use kh_engine::manager::{ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
 use kh_engine::profile::{ConnectionProfile, Secrets};
 use kh_engine::pubsub::PubSubPoll;
+use kh_engine::snapshot::{
+    self as snap, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary, ExportFormat,
+    ExportReport, ExportRequest, FileStatus, ImportResult, ImportStart, JobProgress, KeyDiff, RebuildReport,
+    RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest, RestoreReport,
+    RestoreRunRequest, RestoreSelectRequest, SnapshotHeader, SnapshotKeyDetails, SnapshotKeysPage, SnapshotKeysRequest,
+    SnapshotKind, SnapshotListFilter, SnapshotSettings, SnapshotSummary, SnapshotValueRequest, UndoCaptureRequest,
+    UndoCaptureResult,
+};
 use kh_engine::topology::{NodeTarget, TopologyInfo};
 use kh_engine::value::Arg;
 use kh_engine::{Engine, EngineError, ErrorKind};
@@ -30,6 +39,10 @@ pub struct AppState {
     /// connection id -> owning window label.
     owners: Mutex<HashMap<String, String>>,
     data_dir: String,
+    /// `<app data>/snapshots`: the snapshot library (0700).
+    snap_dir: PathBuf,
+    /// Import request id → file picked in the native open dialog (never from the webview).
+    pending_imports: Mutex<HashMap<String, PathBuf>>,
 }
 
 type CmdResult<T> = Result<T, EngineError>;
@@ -725,6 +738,787 @@ async fn script_delete(window: WebviewWindow, state: State<'_, AppState>, id: St
         .await
 }
 
+// ------------------------------------------------------------------ snapshots
+//
+// No snapshot command takes a path from the webview: files live in
+// the snapshot folder under names the index holds, and export/import paths
+// come from native dialogs opened here, in Rust. The webview only ever sees
+// display strings.
+
+/// The library file of an index entry. File names are checked to be plain
+/// names inside the snapshot folder.
+fn snapshot_file(state: &AppState, s: &SnapshotSummary) -> CmdResult<PathBuf> {
+    let n = &s.file_name;
+    if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
+        return Err(EngineError::new(
+            ErrorKind::Internal,
+            "invalid snapshot file name in the index",
+        ));
+    }
+    Ok(state.snap_dir.join(n))
+}
+
+async fn snapshot_entry(state: &AppState, id: String) -> CmdResult<SnapshotSummary> {
+    state
+        .blocking(move |s, _| s.snapshot_get(&id).map_err(storage_err))
+        .await?
+        .ok_or_else(|| EngineError::new(ErrorKind::InvalidInput, "this snapshot is no longer in the library"))
+}
+
+/// Fills the fields that depend on this machine (file present, profile exists).
+fn with_local_status(state: &AppState, mut s: SnapshotSummary, profiles: &HashSet<String>) -> SnapshotSummary {
+    s.file_status = match snapshot_file(state, &s) {
+        Ok(p) if p.is_file() => FileStatus::Ok,
+        _ => FileStatus::Missing,
+    };
+    s.source_profile_exists = profiles.contains(&s.source_profile_id);
+    s
+}
+
+async fn profile_ids(state: &AppState) -> CmdResult<HashSet<String>> {
+    Ok(state
+        .blocking(|s, _| s.list_profiles().map_err(storage_err))
+        .await?
+        .into_iter()
+        .map(|p| p.profile.id)
+        .collect())
+}
+
+async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> CmdResult<T> + Send + 'static) -> CmdResult<T> {
+    tokio::task::spawn_blocking(f).await.map_err(internal)?
+}
+
+#[tauri::command]
+async fn snapshot_list(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    filter: SnapshotListFilter,
+) -> CmdResult<Vec<SnapshotSummary>> {
+    require_main(&window)?;
+    let profiles = profile_ids(&state).await?;
+    let rows = state
+        .blocking(move |s, _| {
+            s.snapshot_list(filter.profile_id.as_deref(), filter.kind)
+                .map_err(storage_err)
+        })
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| with_local_status(&state, r, &profiles))
+        .collect())
+}
+
+#[tauri::command]
+async fn snapshot_open(window: WebviewWindow, state: State<'_, AppState>, id: String) -> CmdResult<SnapshotHeader> {
+    require_main(&window)?;
+    let profiles = profile_ids(&state).await?;
+    let row = with_local_status(&state, snapshot_entry(&state, id).await?, &profiles);
+    let path = snapshot_file(&state, &row)?;
+    if row.file_status == FileStatus::Missing {
+        return Err(EngineError {
+            kind: ErrorKind::InvalidInput,
+            code: Some("SNAP_FILE_MISSING".into()),
+            message: format!("The snapshot file is missing: {}", path.display()),
+        });
+    }
+    let p = path.clone();
+    let info = run_blocking(move || snap::read_file_info(&p)).await?;
+    Ok(snap::header_dto(row, &info, 0, path.display().to_string()))
+}
+
+#[tauri::command]
+async fn snapshot_keys(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: SnapshotKeysRequest,
+) -> CmdResult<SnapshotKeysPage> {
+    require_main(&window)?;
+    let path = snapshot_file(&state, &snapshot_entry(&state, req.snapshot_id.clone()).await?)?;
+    let engine = state.engine.clone();
+    run_blocking(move || engine.snapshot_keys(&path, &req)).await
+}
+
+#[tauri::command]
+async fn snapshot_value(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: SnapshotValueRequest,
+) -> CmdResult<SnapshotKeyDetails> {
+    require_main(&window)?;
+    let path = snapshot_file(&state, &snapshot_entry(&state, req.snapshot_id.clone()).await?)?;
+    let engine = state.engine.clone();
+    run_blocking(move || engine.snapshot_value(&path, &req)).await
+}
+
+#[tauri::command]
+async fn snapshot_rename(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> CmdResult<SnapshotSummary> {
+    require_main(&window)?;
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(EngineError::new(
+            ErrorKind::InvalidInput,
+            "Enter a name (at most 200 characters).",
+        ));
+    }
+    let profiles = profile_ids(&state).await?;
+    let row = state
+        .blocking(move |s, _| {
+            s.snapshot_update(&id, |x| {
+                x.name = name;
+                Ok(())
+            })
+            .map_err(storage_err)
+        })
+        .await?;
+    Ok(with_local_status(&state, row, &profiles))
+}
+
+#[tauri::command]
+async fn snapshot_set_note(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    note: Option<String>,
+) -> CmdResult<SnapshotSummary> {
+    require_main(&window)?;
+    let note = note.filter(|n| !n.trim().is_empty());
+    if note.as_ref().is_some_and(|n| n.chars().count() > 2000) {
+        return Err(EngineError::new(
+            ErrorKind::InvalidInput,
+            "The note is limited to 2,000 characters.",
+        ));
+    }
+    let profiles = profile_ids(&state).await?;
+    let row = state
+        .blocking(move |s, _| {
+            s.snapshot_update(&id, |x| {
+                x.note = note;
+                Ok(())
+            })
+            .map_err(storage_err)
+        })
+        .await?;
+    Ok(with_local_status(&state, row, &profiles))
+}
+
+/// Removes the file and the index row; with a missing file, the row only.
+#[tauri::command]
+async fn snapshot_delete(window: WebviewWindow, state: State<'_, AppState>, id: String) -> CmdResult<bool> {
+    require_main(&window)?;
+    let row = match state
+        .blocking({
+            let id = id.clone();
+            move |s, _| s.snapshot_get(&id).map_err(storage_err)
+        })
+        .await?
+    {
+        Some(r) => r,
+        None => return Ok(false),
+    };
+    let path = snapshot_file(&state, &row)?;
+    state.engine.snapshot_forget(&path);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(internal(format!("cannot delete {}: {e}", path.display()))),
+    }
+    state
+        .blocking(move |s, _| s.snapshot_delete(&id).map_err(storage_err))
+        .await
+}
+
+/// Reads every snapshot file in the folder again and replaces the index.
+/// Names, notes and the imported flag of entries that still exist are kept.
+#[tauri::command]
+async fn snapshot_rebuild_index(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<RebuildReport> {
+    require_main(&window)?;
+    let old: HashMap<String, SnapshotSummary> = state
+        .blocking(|s, _| s.snapshot_list(None, None).map_err(storage_err))
+        .await?
+        .into_iter()
+        .map(|r| (r.id.clone(), r))
+        .collect();
+    let dir = state.snap_dir.clone();
+    let (rows, skipped) = run_blocking(move || {
+        let mut rows: Vec<SnapshotSummary> = vec![];
+        let mut seen = HashSet::new();
+        let mut skipped = 0u64;
+        let entries = std::fs::read_dir(&dir).map_err(|e| internal(format!("cannot read {}: {e}", dir.display())))?;
+        for ent in entries.flatten() {
+            let path = ent.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned) else {
+                continue;
+            };
+            if !name.ends_with(".khsnap") || !path.is_file() {
+                continue;
+            }
+            // The same full validation as an import: the folder may
+            // hold files that were copied in by hand.
+            let valid = std::fs::File::open(&path)
+                .ok()
+                .and_then(|f| snap::format::validate(std::io::BufReader::new(f), |_| true).ok());
+            if valid.is_none() {
+                skipped += 1;
+                continue;
+            }
+            let (info, hash) = match snap::read_file_info(&path).and_then(|i| Ok((i, snap::file_sha256(&path)?))) {
+                Ok(x) => x,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+            let mut row = snap::summary_from_file(&info, &name, &hash);
+            // Imported files may have been given a new id (the file name).
+            let stem = name.trim_end_matches(".khsnap");
+            if uuid::Uuid::parse_str(stem).is_ok() {
+                row.id = stem.to_string();
+            }
+            if !seen.insert(row.id.clone()) {
+                skipped += 1;
+                continue;
+            }
+            if let Some(o) = old.get(&row.id) {
+                row.name = o.name.clone();
+                row.note = o.note.clone();
+                row.imported = o.imported;
+            }
+            rows.push(row);
+        }
+        Ok((rows, skipped))
+    })
+    .await?;
+    let n = rows.len();
+    state
+        .blocking(move |s, _| s.snapshot_replace_all(&rows).map_err(storage_err))
+        .await?;
+    Ok(RebuildReport {
+        snapshots: n as f64,
+        skipped_files: skipped as f64,
+    })
+}
+
+/// Opens the snapshot folder in the system file manager (Rust picks the path).
+#[tauri::command]
+fn snapshot_reveal_folder(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<()> {
+    require_main(&window)?;
+    snap::ensure_private_dir(&state.snap_dir)?;
+    #[cfg(target_os = "macos")]
+    let mut c = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut c = std::process::Command::new("explorer");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut c = std::process::Command::new("xdg-open");
+    let mut child = c
+        .arg(&state.snap_dir)
+        .spawn()
+        .map_err(|e| internal(format!("cannot open the file manager: {e}")))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+async fn load_snapshot_settings(state: &AppState) -> CmdResult<SnapshotSettings> {
+    let (auto, usage) = state
+        .blocking(|s, _| {
+            Ok((
+                s.snapshot_settings().map_err(storage_err)?,
+                s.snapshot_usage().map_err(storage_err)?,
+            ))
+        })
+        .await?;
+    Ok(SnapshotSettings {
+        auto,
+        folder_display: state.snap_dir.display().to_string(),
+        usage,
+    })
+}
+
+#[tauri::command]
+async fn snapshot_settings_get(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<SnapshotSettings> {
+    require_main(&window)?;
+    load_snapshot_settings(&state).await
+}
+
+/// Validated against the hard limits here; folder and usage are ignored.
+#[tauri::command]
+async fn snapshot_settings_set(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    settings: SnapshotSettings,
+) -> CmdResult<SnapshotSettings> {
+    require_main(&window)?;
+    settings
+        .auto
+        .validate()
+        .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e))?;
+    let auto = settings.auto;
+    state
+        .blocking(move |s, _| s.set_snapshot_settings(&auto).map_err(storage_err))
+        .await?;
+    // Lowered limits apply at once (the Settings dialog asks first).
+    apply_retention(&state, String::new()).await;
+    load_snapshot_settings(&state).await
+}
+
+/// Captures into the library. Returns when complete or stopped (Stop =
+/// `cancel(request_id)`; a stop while listing returns `cancelled`, nothing saved).
+#[tauri::command]
+async fn snapshot_capture(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: CaptureRequest,
+) -> CmdResult<SnapshotSummary> {
+    state.check_owner(&window, &req.connection_id)?;
+    let mut summary = state.engine.snapshot_capture(req, &state.snap_dir).await?;
+    summary.source_profile_exists = true;
+    let row = summary.clone();
+    let path = snapshot_file(&state, &row)?;
+    if let Err(e) = state
+        .blocking(move |s, _| s.snapshot_put(&row).map_err(storage_err))
+        .await
+    {
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+fn snapshot_progress(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> CmdResult<Option<JobProgress>> {
+    require_main(&window)?;
+    Ok(state.engine.snapshot_progress(&request_id))
+}
+
+/// A file name for the save dialog: the snapshot name without characters
+/// that file systems refuse.
+fn suggested_name(name: &str, ext: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    let base = if clean.trim_matches(['.', '_', ' ']).is_empty() {
+        "snapshot".to_string()
+    } else {
+        clean
+    };
+    format!("{base}.{ext}")
+}
+
+/// Exports a snapshot. Rust opens the native save dialog; `None` = cancelled there.
+#[tauri::command]
+async fn snapshot_export(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: ExportRequest,
+) -> CmdResult<Option<ExportReport>> {
+    use tauri_plugin_dialog::DialogExt;
+    require_main(&window)?;
+    if req.strip_source {
+        return Err(EngineError::new(
+            ErrorKind::Unsupported,
+            "Removing source details on export is not available yet",
+        ));
+    }
+    let row = snapshot_entry(&state, req.snapshot_id.clone()).await?;
+    let src = snapshot_file(&state, &row)?;
+    if !src.is_file() {
+        return Err(EngineError::new(
+            ErrorKind::InvalidInput,
+            "The snapshot file is missing",
+        ));
+    }
+    let (ext, label) = match req.format {
+        ExportFormat::Khsnap => ("khsnap", "KeyHarbor snapshot"),
+        ExportFormat::Resp => ("resp", "Redis commands for redis-cli --pipe"),
+        ExportFormat::Ndjson => ("ndjson", "NDJSON"),
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Export snapshot")
+        .set_file_name(suggested_name(&row.name, ext))
+        .add_filter(label, &[ext])
+        .save_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let Some(picked) = rx.await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let out = picked.into_path().map_err(internal)?;
+    let report = state
+        .engine
+        .snapshot_export(
+            &req.request_id,
+            src,
+            out,
+            req.format,
+            req.resp_level,
+            Some(row.file_hash),
+        )
+        .await?;
+    Ok(Some(report))
+}
+
+/// Opens the native open dialog. `None` = cancelled. The file is checked by
+/// `snapshot_import_wait(request_id)` (progress: `snapshot_progress`, stop: `cancel`).
+#[tauri::command]
+async fn snapshot_import(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Option<ImportStart>> {
+    use tauri_plugin_dialog::DialogExt;
+    require_main(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Import snapshot")
+        .add_filter("KeyHarbor snapshot", &["khsnap"])
+        .pick_file(move |p| {
+            let _ = tx.send(p);
+        });
+    let Some(picked) = rx.await.map_err(internal)? else {
+        return Ok(None);
+    };
+    let path = picked.into_path().map_err(internal)?;
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let request_id = uuid::Uuid::new_v4().to_string();
+    state.pending_imports.lock().unwrap().insert(request_id.clone(), path);
+    Ok(Some(ImportStart { request_id, file_name }))
+}
+
+/// Validates the picked file completely, then adds it to the library (or
+/// reports a duplicate / refusal). Never writes to Redis.
+#[tauri::command]
+async fn snapshot_import_wait(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    request_id: String,
+) -> CmdResult<ImportResult> {
+    require_main(&window)?;
+    let path = state
+        .pending_imports
+        .lock()
+        .unwrap()
+        .remove(&request_id)
+        .ok_or_else(|| EngineError::new(ErrorKind::InvalidInput, "no import is waiting under this id"))?;
+    // Copied first, and the copy is what gets checked and kept; it removes
+    // itself on every early return below.
+    let copy = match state
+        .engine
+        .snapshot_import_copy(&request_id, path, &state.snap_dir)
+        .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return match snap::export::refusal_of(&e) {
+                Some(r) => Ok(ImportResult::Refused(r)),
+                None => Err(e),
+            }
+        }
+    };
+    let v = &copy.validated;
+    let profiles = profile_ids(&state).await?;
+    let hash = v.file_hash.clone();
+    if let Some(dup) = state
+        .blocking(move |s, _| s.snapshot_by_hash(&hash).map_err(storage_err))
+        .await?
+    {
+        return Ok(ImportResult::DuplicateOf(Box::new(with_local_status(
+            &state, dup, &profiles,
+        ))));
+    }
+    let mut id = v.header.snapshot_id.clone();
+    let taken = {
+        let id = id.clone();
+        state
+            .blocking(move |s, _| s.snapshot_get(&id).map_err(storage_err))
+            .await?
+    };
+    if uuid::Uuid::parse_str(&id).is_err() || taken.is_some() || state.snap_dir.join(format!("{id}.khsnap")).exists() {
+        id = uuid::Uuid::new_v4().to_string();
+    }
+    let file_name = format!("{id}.khsnap");
+    let dest = state.snap_dir.join(&file_name);
+    copy.commit(&dest)?;
+    let info = snap::FileInfo {
+        minor: v.minor,
+        header: v.header.clone(),
+        summary: v.summary.clone(),
+        key_count: v.trailer.key_count,
+        skipped_count: v.trailer.skipped_count,
+        size: v.size,
+    };
+    let mut row = snap::summary_from_file(&info, &file_name, &v.file_hash);
+    row.id = id;
+    row.imported = true;
+    // An imported file is never an undo copy of this machine: it must not
+    // enable Undo mode (absent markers become deletions) nor take part in
+    // the automatic retention (a far-future creation time would evict real undo copies).
+    row.kind = SnapshotKind::Manual;
+    let put = row.clone();
+    if let Err(e) = state
+        .blocking(move |s, _| s.snapshot_put(&put).map_err(storage_err))
+        .await
+    {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
+    }
+    let row = with_local_status(&state, row, &profiles);
+    Ok(ImportResult::Added(Box::new(snap::header_dto(
+        row,
+        &info,
+        v.unknown_record_kinds,
+        dest.display().to_string(),
+    ))))
+}
+
+// ---- Compare, restore, undo. Plans and compares live in
+// the engine, bound to the connection they read; every call checks that the
+// calling window owns that connection.
+
+/// Library entry and file of a snapshot (refused when the file is missing).
+async fn snapshot_source(state: &AppState, id: String) -> CmdResult<(SnapshotSummary, PathBuf)> {
+    let row = snapshot_entry(state, id).await?;
+    let path = snapshot_file(state, &row)?;
+    if !path.is_file() {
+        return Err(EngineError {
+            kind: ErrorKind::InvalidInput,
+            code: Some("SNAP_FILE_MISSING".into()),
+            message: format!("The snapshot file is missing: {}", path.display()),
+        });
+    }
+    Ok((row, path))
+}
+
+fn check_owner_of(
+    state: &AppState,
+    window: &WebviewWindow,
+    connection_id: Option<String>,
+    what: &str,
+) -> CmdResult<()> {
+    match connection_id {
+        Some(c) => state.check_owner(window, &c),
+        None => Err(EngineError::new(
+            ErrorKind::InvalidInput,
+            format!("this {what} is no longer available (discarded, already run or its connection was closed)"),
+        )),
+    }
+}
+
+/// Snapshot vs live. Progress: `snapshot_progress`; Stop: `cancel`
+/// (partial results are kept and marked stopped).
+#[tauri::command]
+async fn snapshot_compare(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: CompareRequest,
+) -> CmdResult<CompareSummary> {
+    state.check_owner(&window, &req.connection_id)?;
+    let (row, path) = snapshot_source(&state, req.snapshot_id.clone()).await?;
+    state
+        .engine
+        .snapshot_verify(&req.request_id, &path, &row.file_hash)
+        .await?;
+    state.engine.snapshot_compare(req, &path).await
+}
+
+#[tauri::command]
+fn compare_keys(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: CompareKeysRequest,
+) -> CmdResult<CompareKeysPage> {
+    check_owner_of(
+        &state,
+        &window,
+        state.engine.compare_connection(&req.compare_id),
+        "compare",
+    )?;
+    state.engine.compare_keys(&req)
+}
+
+#[tauri::command]
+async fn compare_key(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    compare_id: String,
+    key: Arg,
+) -> CmdResult<KeyDiff> {
+    check_owner_of(&state, &window, state.engine.compare_connection(&compare_id), "compare")?;
+    state.engine.compare_key(&compare_id, key).await
+}
+
+#[tauri::command]
+fn compare_discard(window: WebviewWindow, state: State<'_, AppState>, compare_id: String) -> CmdResult<bool> {
+    match state.engine.compare_connection(&compare_id) {
+        Some(c) => state.check_owner(&window, &c)?,
+        None => return Ok(false),
+    }
+    Ok(state.engine.compare_discard(&compare_id))
+}
+
+/// Builds the exact restore plan. Undo mode (`undo_of`) only for
+/// an automatic snapshot, restoring itself.
+#[tauri::command]
+async fn restore_plan(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: RestorePlanRequest,
+) -> CmdResult<RestorePlan> {
+    state.check_owner(&window, &req.connection_id)?;
+    if let Some(o) = &req.only {
+        check_owner_of(
+            &state,
+            &window,
+            state.engine.compare_connection(&o.compare_id),
+            "compare",
+        )?;
+    }
+    let (row, path) = snapshot_source(&state, req.snapshot_id.clone()).await?;
+    if let Some(u) = &req.undo_of {
+        if u != &req.snapshot_id || row.kind != SnapshotKind::Automatic {
+            return Err(EngineError::new(
+                ErrorKind::InvalidInput,
+                "Undo restores an automatic snapshot (undo copy) onto where the change happened",
+            ));
+        }
+    }
+    state
+        .engine
+        .snapshot_verify(&req.request_id, &path, &row.file_hash)
+        .await?;
+    state.engine.restore_plan(req, &path).await
+}
+
+#[tauri::command]
+fn restore_plan_keys(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: RestorePlanKeysRequest,
+) -> CmdResult<RestorePlanKeysPage> {
+    check_owner_of(
+        &state,
+        &window,
+        state.engine.restore_plan_connection(&req.plan_id),
+        "preview",
+    )?;
+    state.engine.restore_plan_keys(&req)
+}
+
+#[tauri::command]
+fn restore_select(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: RestoreSelectRequest,
+) -> CmdResult<RestoreCounts> {
+    check_owner_of(
+        &state,
+        &window,
+        state.engine.restore_plan_connection(&req.plan_id),
+        "preview",
+    )?;
+    state.engine.restore_select(&req)
+}
+
+/// Runs the plan once. Progress: `snapshot_progress`
+/// (phase `writing`); Stop: `cancel` (between batches).
+#[tauri::command]
+async fn restore_run(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: RestoreRunRequest,
+) -> CmdResult<RestoreReport> {
+    state.check_owner(&window, &req.connection_id)?;
+    if let Some(id) = &req.undo_snapshot_id {
+        snapshot_entry(&state, id.clone()).await?;
+    }
+    state.engine.restore_run(req).await
+}
+
+#[tauri::command]
+fn restore_discard(window: WebviewWindow, state: State<'_, AppState>, plan_id: String) -> CmdResult<bool> {
+    match state.engine.restore_plan_connection(&plan_id) {
+        Some(c) => state.check_owner(&window, &c)?,
+        None => return Ok(false),
+    }
+    Ok(state.engine.restore_discard(&plan_id))
+}
+
+/// Deletes the automatic snapshots beyond the retention limits (never `keep_id`).
+async fn apply_retention(state: &AppState, keep_id: String) {
+    let dir = state.snap_dir.clone();
+    let r = state
+        .blocking(move |s, _| {
+            let a = s.snapshot_settings().map_err(storage_err)?;
+            s.snapshot_enforce_retention(&dir, a.keep_count, a.keep_bytes, Some(&keep_id))
+                .map_err(storage_err)
+        })
+        .await;
+    match r {
+        Ok(removed) => {
+            for x in removed {
+                state.engine.snapshot_forget(&state.snap_dir.join(&x.file_name));
+            }
+        }
+        Err(e) => tracing::warn!("snapshot retention: {}", e.message),
+    }
+}
+
+/// Saves the undo copy before a destructive operation: call it
+/// before `bulk_run`, a key delete (`UNLINK` via `exec`) or `restore_run`.
+/// Progress: `snapshot_progress` (phase `saving_undo`); Stop: `cancel`.
+#[tauri::command]
+async fn undo_capture(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: UndoCaptureRequest,
+) -> CmdResult<UndoCaptureResult> {
+    state.check_owner(&window, &req.connection_id)?;
+    let settings = state
+        .blocking(|s, _| s.snapshot_settings().map_err(storage_err))
+        .await?;
+    let mut r = state.engine.undo_capture(req, &settings, &state.snap_dir).await?;
+    if let Some(s) = r.snapshot.as_mut() {
+        s.source_profile_exists = true;
+        let row = s.clone();
+        let path = snapshot_file(&state, &row)?;
+        if let Err(e) = state
+            .blocking(move |st, _| st.snapshot_put(&row).map_err(storage_err))
+            .await
+        {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
+        apply_retention(&state, s.id.clone()).await;
+    }
+    Ok(r)
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -734,12 +1528,24 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // Native dialogs are opened from Rust only; capabilities/ grant the
+        // webview no dialog permission.
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir().map_err(|e| format!("no app data dir: {e}"))?;
             let store = Store::open(&dir.join("keyharbor.sqlite"))?;
             let engine = Engine::new();
             // Confirmed SSH host keys live here; ~/.ssh/known_hosts is only read.
             engine.set_known_hosts_file(dir.join("known_hosts"));
+            let snap_dir = dir.join("snapshots");
+            if let Err(e) = snap::ensure_private_dir(&snap_dir) {
+                tracing::warn!("snapshot folder: {}", e.message);
+            }
+            let stale = std::time::Duration::from_secs(24 * 3600);
+            let n = snap::export::remove_stale_import_parts(&snap_dir, stale);
+            if n > 0 {
+                tracing::info!("removed {n} unfinished import file(s)");
+            }
             tracing::info!(data_dir = %dir.display(), "storage ready");
             app.manage(AppState {
                 engine: Arc::new(engine),
@@ -747,6 +1553,8 @@ pub fn run() {
                 secrets: Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop")))),
                 owners: Mutex::new(HashMap::new()),
                 data_dir: dir.display().to_string(),
+                snap_dir,
+                pending_imports: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -804,6 +1612,32 @@ pub fn run() {
             scripts_list,
             script_save,
             script_delete,
+            snapshot_list,
+            snapshot_open,
+            snapshot_keys,
+            snapshot_value,
+            snapshot_rename,
+            snapshot_set_note,
+            snapshot_delete,
+            snapshot_rebuild_index,
+            snapshot_reveal_folder,
+            snapshot_settings_get,
+            snapshot_settings_set,
+            snapshot_capture,
+            snapshot_progress,
+            snapshot_export,
+            snapshot_import,
+            snapshot_import_wait,
+            snapshot_compare,
+            compare_keys,
+            compare_key,
+            compare_discard,
+            restore_plan,
+            restore_plan_keys,
+            restore_select,
+            restore_run,
+            restore_discard,
+            undo_capture,
             cancel,
             settings_get,
             settings_set

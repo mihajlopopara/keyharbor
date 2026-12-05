@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // Commands of the connected server: availability for this user, KeyHarbor's
 // classification and routing, and the server's own documentation. Also
-// exports the per-command coverage matrix (spec §33).
+// exports the per-command coverage matrix.
 import { computed, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import InputText from 'primevue/inputtext'

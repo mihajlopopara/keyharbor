@@ -406,6 +406,7 @@ async fn bulk_delete_on_all_primaries() {
     );
     let r = e
         .bulk_run(kh_engine::bulk::BulkRunRequest {
+            confirmed_keys: None,
             request_id: rid(),
             connection_id: c.clone(),
             plan_id: plan.plan_id,

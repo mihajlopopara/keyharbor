@@ -102,6 +102,7 @@ async fn plan(e: &Engine, c: &str, pattern: &str, max: Option<u32>) -> BulkPlan 
 
 fn run_req(c: &str, plan_id: &str, action: BulkAction) -> BulkRunRequest {
     BulkRunRequest {
+        confirmed_keys: None,
         request_id: rid(),
         connection_id: c.into(),
         plan_id: plan_id.into(),

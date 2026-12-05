@@ -17,6 +17,8 @@ import ConnectionList from '@/components/ConnectionList.vue'
 import ConnectionForm from '@/components/ConnectionForm.vue'
 import ConnectionWorkspace from '@/components/ConnectionWorkspace.vue'
 import BrandMark from '@/components/BrandMark.vue'
+import SettingsDialog from '@/components/SettingsDialog.vue'
+import { useSnapshots } from '@/stores/snapshots'
 
 type Theme = 'system' | 'light' | 'dark'
 
@@ -24,6 +26,12 @@ const profiles = useProfiles()
 const connections = useConnections()
 const toast = useToast()
 const confirm = useConfirm()
+const snap = useSnapshots()
+snap.setToaster((m) => toast.add(m))
+function undoFromToast(message: { snapshotId?: string }, close: () => void) {
+  close()
+  if (message.snapshotId) snap.requestUndo(message.snapshotId)
+}
 const info = ref<AppInfo | null>(null)
 const theme = ref<Theme>('system')
 const media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -121,6 +129,7 @@ const active = computed(() => connections.active)
         <i class="pi pi-times ml-1 text-[9px] opacity-0 group-hover:opacity-70 hover:!opacity-100" role="button" aria-label="Close tab" @click.stop="connections.close(t.tabId)" />
       </button>
       <span class="flex-1" />
+      <Button v-tooltip.left="'Settings'" icon="pi pi-cog" text size="small" aria-label="Settings" class="mb-0.5" @click="snap.settingsOpen = true" />
       <Button
         v-tooltip.left="`Theme: ${theme}`"
         :icon="theme === 'dark' ? 'pi pi-moon' : theme === 'light' ? 'pi pi-sun' : 'pi pi-desktop'"
@@ -172,6 +181,24 @@ const active = computed(() => connections.active)
       </form>
     </div>
     <Toast position="bottom-right" />
+    <!-- Result toast with Undo; hovering pauses its life. -->
+    <Toast position="bottom-right" group="undo">
+      <template #container="{ message, closeCallback }">
+        <div class="flex w-full items-start gap-2 rounded-md border kh-border p-3 shadow-lg" style="background: var(--kh-panel)">
+          <i class="pi pi-check-circle mt-0.5" style="color: var(--kh-env-dev)" />
+          <div class="flex min-w-0 flex-1 flex-col gap-1">
+            <span class="font-semibold">{{ message.summary }}</span>
+            <span class="kh-muted truncate text-[11px]" :title="message.detail">{{ message.detail }}</span>
+            <span class="flex items-center gap-2">
+              <Button label="Undo" icon="pi pi-undo" size="small" data-kh-undo @click="undoFromToast(message, closeCallback)" />
+              <span class="kh-muted text-[11px]">Undo copy in Snapshots</span>
+            </span>
+          </div>
+          <button type="button" class="kh-muted hover:text-[var(--kh-text)]" aria-label="Close" @click="closeCallback"><i class="pi pi-times text-[10px]" /></button>
+        </div>
+      </template>
+    </Toast>
+    <SettingsDialog v-if="snap.settingsOpen" @close="snap.settingsOpen = false" />
     <ConfirmDialog :pt="{ message: { style: 'white-space: pre-line' } }" />
   </div>
 </template>

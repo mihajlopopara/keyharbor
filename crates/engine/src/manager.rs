@@ -118,6 +118,22 @@ pub struct PipelineResponse {
     pub duration_ms: f64,
 }
 
+/// A write refused before sending (`NotConnected`: reported as not attempted).
+pub(crate) fn sentinel_refusal(code: &str, message: String) -> EngineError {
+    EngineError {
+        kind: ErrorKind::NotConnected,
+        code: Some(code.into()),
+        message,
+    }
+}
+
+pub(crate) fn master_moved() -> EngineError {
+    sentinel_refusal(
+        "SENTINEL_MOVED",
+        "Sentinel moved to another master. Nothing more was sent; run it again on the new master.".into(),
+    )
+}
+
 pub(crate) struct Session {
     id: String,
     pub(crate) profile: ConnectionProfile,
@@ -125,12 +141,14 @@ pub(crate) struct Session {
     /// SSH tunnel; all Redis connections of this session go through it.
     tunnel: Option<crate::ssh::SshTunnel>,
     backend: Backend,
-    shared: Mutex<HashMap<u32, MultiplexedConnection>>,
+    /// Per database, with the master it is connected to (Sentinel).
+    shared: Mutex<HashMap<u32, (MultiplexedConnection, Option<(String, u16)>)>>,
+    sentinels: crate::topology::SentinelPool,
     permits: Arc<Semaphore>,
     state: Mutex<ConnState>,
     pub(crate) server: Mutex<ServerSummary>,
     closed: CancellationToken,
-    /// Server flags per command from the catalog (D25), once loaded.
+    /// Server flags per command from the catalog, once loaded.
     pub(crate) server_flags: RwLock<Option<Arc<HashMap<String, crate::commands::ServerFlags>>>>,
     /// Last built command catalog.
     pub(crate) catalog: Mutex<Option<crate::commands::CommandCatalog>>,
@@ -143,11 +161,58 @@ impl Session {
         self.tunnel.as_ref().map(|t| t.local_addr)
     }
 
-    fn target(&self) -> String {
+    pub(crate) fn target(&self) -> String {
         match &self.profile.endpoint {
             crate::profile::Endpoint::Tcp { host, port } => format!("{host}:{port}"),
             crate::profile::Endpoint::Unix { path } => path.clone(),
         }
+    }
+
+    /// Sentinel: the master currently in use (`None` elsewhere).
+    pub(crate) fn sentinel_master(&self) -> Option<(String, u16)> {
+        match &self.backend {
+            Backend::Sentinel { master } => master.lock().unwrap().clone(),
+            _ => None,
+        }
+    }
+
+    /// Sentinel: the master the Sentinels report right now, not the cached one.
+    /// After a failover the old master keeps answering as a master for some
+    /// seconds, so the cached address alone doesn't show the switch.
+    /// `None` elsewhere, or when no Sentinel answers.
+    pub(crate) async fn reported_master(&self) -> Option<crate::topology::MasterView> {
+        match &self.backend {
+            Backend::Sentinel { .. } => self.sentinels.view(&self.profile, &self.secrets).await,
+            _ => None,
+        }
+    }
+
+    /// Sentinel, before a write: the master it may go to (`None` elsewhere).
+    /// Refused, with nothing sent, while a failover runs (the old master would
+    /// accept the write and lose it) or when no Sentinel can confirm the
+    /// master. After a switch the session moves to the new master.
+    pub(crate) async fn confirm_master(&self) -> EngineResult<Option<(String, u16)>> {
+        let Backend::Sentinel { master } = &self.backend else {
+            return Ok(None);
+        };
+        let Some(view) = self.reported_master().await else {
+            return Err(sentinel_refusal(
+                "SENTINEL_UNREACHABLE",
+                "No Sentinel answered, so the current master can't be confirmed. Nothing was sent; try again.".into(),
+            ));
+        };
+        if view.failover {
+            return Err(sentinel_refusal(
+                "SENTINEL_FAILOVER",
+                "A Sentinel failover is in progress: a write now could be lost. Nothing was sent; try again in a few seconds.".into(),
+            ));
+        }
+        let mut m = master.lock().unwrap();
+        if m.as_ref() != Some(&view.addr) {
+            *m = Some(view.addr.clone());
+            self.shared.lock().unwrap().clear();
+        }
+        Ok(Some(view.addr))
     }
 
     fn set_state(&self, s: ConnState) {
@@ -175,22 +240,24 @@ impl Session {
 
     fn forget_master(&self) {
         if let Backend::Sentinel { master } = &self.backend {
-            *master.lock().unwrap() = None;
+            let mut m = master.lock().unwrap();
+            *m = None;
             self.shared.lock().unwrap().clear();
         }
     }
 
-    async fn open(&self, db: u32) -> EngineResult<MultiplexedConnection> {
+    /// A new connection, with the master it goes to (Sentinel).
+    async fn open(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
         // Sentinel: verify the resolved node really is the master; re-resolve once if not.
         for attempt in 0..2 {
-            let mut con = self.open_once(db).await?;
+            let (mut con, addr) = self.open_once(db).await?;
             if !matches!(self.backend, Backend::Sentinel { .. }) {
-                return Ok(con);
+                return Ok((con, None));
             }
             let role: redis::RedisResult<redis::Value> = redis::cmd("ROLE").query_async(&mut con).await;
             let is_master = matches!(&role, Ok(redis::Value::Array(xs)) if xs.first().and_then(crate::topology::value_string).as_deref() == Some("master"));
             if is_master || role.is_err() {
-                return Ok(con);
+                return Ok((con, addr));
             }
             self.forget_master();
             if attempt == 1 {
@@ -203,12 +270,16 @@ impl Session {
         unreachable!()
     }
 
-    async fn open_once(&self, db: u32) -> EngineResult<MultiplexedConnection> {
+    async fn open_once(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
         let profile = self.data_profile().await?;
+        let addr = match &profile.endpoint {
+            crate::profile::Endpoint::Tcp { host, port } => Some((host.clone(), *port)),
+            crate::profile::Endpoint::Unix { .. } => None,
+        };
         let built = build_client(&profile, &self.secrets, db, self.tunnel_addr())?;
         let fut = built.client.get_multiplexed_async_connection_with_config(&built.config);
         tokio::select! {
-            r = fut => r.map_err(|e| {
+            r = fut => r.map(|c| (c, addr)).map_err(|e| {
                 let mut err = EngineError::from_redis(&e, false);
                 if self.profile.tls.enabled && matches!(err.kind, ErrorKind::Server | ErrorKind::Protocol) {
                     err.kind = ErrorKind::Tls;
@@ -221,19 +292,50 @@ impl Session {
 
     /// Shared connection for `db`. The map lock is released before connecting.
     async fn shared_conn(&self, db: u32) -> EngineResult<MultiplexedConnection> {
+        Ok(self.shared_conn_addr(db).await?.0)
+    }
+
+    async fn shared_conn_addr(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
         if let Some(c) = self.shared.lock().unwrap().get(&db) {
             return Ok(c.clone());
         }
         let c = self.open(db).await?;
+        // A connection opened while the master changed is used once, not kept.
+        if let Backend::Sentinel { master } = &self.backend {
+            let m = master.lock().unwrap();
+            if m.as_ref() != c.1.as_ref() {
+                return Ok(c);
+            }
+            let mut map = self.shared.lock().unwrap();
+            return Ok(map.entry(db).or_insert(c).clone());
+        }
         let mut map = self.shared.lock().unwrap();
         Ok(map.entry(db).or_insert(c).clone())
+    }
+
+    /// Connection for a command; a write only gets one to the `confirmed` master.
+    async fn conn_for(
+        &self,
+        db: u32,
+        dedicated: bool,
+        confirmed: Option<&(String, u16)>,
+    ) -> EngineResult<MultiplexedConnection> {
+        let (con, addr) = if dedicated {
+            self.open(db).await?
+        } else {
+            self.shared_conn_addr(db).await?
+        };
+        if confirmed.is_some() && addr.as_ref() != confirmed {
+            return Err(master_moved());
+        }
+        Ok(con)
     }
 
     fn drop_shared(&self, db: u32) {
         self.shared.lock().unwrap().remove(&db);
     }
 
-    /// Local classification, refined by the server catalog when loaded (D25).
+    /// Local classification, refined by the server catalog when loaded.
     pub(crate) fn classify(&self, args: &[Vec<u8>]) -> Classification {
         let flags = self.server_flags.read().unwrap().clone();
         crate::commands::classify_with_server(args, flags.as_deref().and_then(|f| crate::commands::lookup(f, args)))
@@ -253,6 +355,7 @@ pub struct Engine {
     pub(crate) consoles: crate::console::Consoles,
     pub(crate) pubsubs: crate::pubsub::PubSubs,
     pub(crate) bulk: crate::bulk::BulkState,
+    pub(crate) snapshots: crate::snapshot::SnapshotJobs,
     known_hosts: RwLock<Option<crate::ssh::KnownHosts>>,
 }
 
@@ -285,6 +388,7 @@ impl Engine {
             consoles: Default::default(),
             pubsubs: Default::default(),
             bulk: Default::default(),
+            snapshots: Default::default(),
             known_hosts: RwLock::new(None),
         }
     }
@@ -366,6 +470,7 @@ impl Engine {
             backend,
             secrets,
             shared: Mutex::new(HashMap::new()),
+            sentinels: Default::default(),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_OPS_PER_CONNECTION)),
             state: Mutex::new(ConnState::Connecting),
             server: Mutex::new(ServerSummary::default()),
@@ -500,6 +605,7 @@ impl Engine {
         self.consoles_close_for(connection_id);
         self.pubsubs_close_for(connection_id);
         self.bulk_close_for(connection_id);
+        self.snapshots_close_for(connection_id);
         for op in self.ops.lock().unwrap().values() {
             if op.connection_id == connection_id {
                 op.token.cancel();
@@ -707,10 +813,18 @@ impl Engine {
         };
 
         let blocking = class.session == SessionKind::Blocking;
-        let mut con = if blocking {
-            session.open(db).await?
-        } else {
-            session.shared_conn(db).await?
+        let connect = async {
+            let confirmed = if mutating {
+                session.confirm_master().await?
+            } else {
+                None
+            };
+            session.conn_for(db, blocking, confirmed.as_ref()).await
+        };
+        let mut con = tokio::select! {
+            c = connect => c?,
+            _ = token.cancelled() => return Err(EngineError::new(ErrorKind::Cancelled, "cancelled before sending")),
+            _ = session.closed.cancelled() => return Err(EngineError::new(ErrorKind::NotConnected, "connection closed")),
         };
 
         let timeout = match timeout_ms {
@@ -811,10 +925,28 @@ impl Engine {
         timeout_ms: Option<u32>,
         route: PipelineRoute,
     ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
+        self.pipeline_raw_pinned(request_id, connection_id, db, cmds, timeout_ms, route, None)
+            .await
+    }
+
+    /// `pin` (Sentinel): the master a multi-step write started on; its writes
+    /// are refused once the master moved, so a half-built key is never
+    /// continued on another server.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn pipeline_raw_pinned(
+        &self,
+        request_id: &str,
+        connection_id: &str,
+        db: Option<u32>,
+        cmds: &[Vec<Vec<u8>>],
+        timeout_ms: Option<u32>,
+        route: PipelineRoute,
+        pin: Option<&(String, u16)>,
+    ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
         let started = Instant::now();
         let log_db = self.log_db(connection_id, db);
         let r = self
-            .pipeline_raw_inner(request_id, connection_id, db, cmds, timeout_ms, route)
+            .pipeline_raw_inner(request_id, connection_id, db, cmds, timeout_ms, route, pin)
             .await;
         // A pipeline that succeeded as a whole may still carry per-command errors.
         let first_item_err = r
@@ -831,6 +963,7 @@ impl Engine {
         r
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn pipeline_raw_inner(
         &self,
         request_id: &str,
@@ -839,6 +972,7 @@ impl Engine {
         cmds: &[Vec<Vec<u8>>],
         timeout_ms: Option<u32>,
         route: PipelineRoute,
+        pin: Option<&(String, u16)>,
     ) -> EngineResult<(Vec<Result<redis::Value, EngineError>>, f64)> {
         const MAX_PIPELINE: usize = 5000;
         let session = self.session(connection_id)?;
@@ -898,8 +1032,22 @@ impl Engine {
             };
             return Ok((items, started.elapsed().as_secs_f64() * 1000.0));
         }
-        let _ = route;
-        let mut con = session.shared_conn(db).await?;
+        let connect = async {
+            let confirmed = if mutating {
+                session.confirm_master().await?
+            } else {
+                None
+            };
+            if mutating && pin.is_some() && confirmed.as_ref() != pin {
+                return Err(master_moved());
+            }
+            session.conn_for(db, false, confirmed.as_ref()).await
+        };
+        let mut con = tokio::select! {
+            c = connect => c?,
+            _ = token.cancelled() => return Err(EngineError::new(ErrorKind::Cancelled, "cancelled before sending")),
+            _ = session.closed.cancelled() => return Err(EngineError::new(ErrorKind::NotConnected, "connection closed")),
+        };
         let timeout = match timeout_ms {
             Some(0) => None,
             Some(ms) => Some(Duration::from_millis(ms as u64)),
@@ -936,7 +1084,7 @@ impl Engine {
         match result {
             Ok(values) => {
                 session.set_state(ConnState::Connected);
-                let items = values
+                let items: Vec<_> = values
                     .into_iter()
                     .map(|v| match v {
                         redis::Value::ServerError(e) => {
@@ -945,6 +1093,12 @@ impl Engine {
                         other => Ok(other),
                     })
                     .collect();
+                if items
+                    .iter()
+                    .any(|i| matches!(i, Err(e) if e.kind == ErrorKind::ReadOnlyReplica))
+                {
+                    session.forget_master();
+                }
                 Ok((items, duration_ms))
             }
             Err(e) => {
@@ -955,6 +1109,7 @@ impl Engine {
                 ) {
                     session.drop_shared(db);
                     session.set_state(ConnState::Reconnecting);
+                    session.forget_master();
                 }
                 Err(err)
             }

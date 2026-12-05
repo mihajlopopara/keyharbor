@@ -8,9 +8,10 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 
 ### Using it
 - **Connections:** group them (type a group name or drag a connection onto a group), pick a color, and set the environment. Production gets a red banner and confirms every write. SSH: switch the form to *SSH*; the first connection shows the server's fingerprint for you to confirm.
-- **Views per connection:** Keys · Console · Lua · Pub/Sub · Log · Topology — switch with ⌘1–⌘6 (Ctrl+1–6 on Windows/Linux). ⌘/Ctrl+Enter runs the console or Lua script; ⌘/Ctrl+S saves the connection form.
+- **Views per connection:** Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots — switch with ⌘1–⌘8 (Ctrl+1–8 on Windows/Linux). ⌘/Ctrl+Enter runs the console or Lua script; ⌘/Ctrl+S saves the connection form.
 - **Cluster:** set Topology to *Cluster* and give one or more seed nodes. Keys are routed by hash slot; in the console choose a node, *All primaries* or *All nodes* for keyless commands (results per node), or pin the console to a node for MULTI/EXEC. If the cluster announces internal addresses (Docker/k8s), add an address map like `172.18.0.5:6379 -> 127.0.0.1:7001`.
 - **Sentinel:** set Topology to *Sentinel*, list the sentinels and the master name. KeyHarbor follows failovers automatically; the Topology tab shows master, replicas and sentinels and can start a failover.
+- **Snapshots:** ⌘⇧S (Ctrl+Shift+S) saves the whole database, a folder or the keys matching the search to a file on this computer. Compare a snapshot with any open connection, restore all or some keys (missing only, or overwrite what differs), export it (`.khsnap`, a RESP file for `redis-cli --pipe`, NDJSON) or import one. Bulk Delete / Set TTL / Remove TTL, key Delete and overwriting restores save an undo copy first; the toast after the change has **Undo**. Settings (gear, top right) holds the undo-copy limits.
 - **Console:** commands are uppercased as you type (keys and values are never changed); wildcards like `KEYS user:*` work. Each console has its own connection, so `SELECT`, `MULTI`/`EXEC` and `WATCH` only affect that tab.
 
 ## Download
@@ -40,6 +41,8 @@ scripts/dev.sh pnpm typecheck
 scripts/dev.sh pnpm tauri build --bundles deb,appimage,rpm   # Linux packages
 scripts/dev.sh scripts/smoke-linux.sh /cache/target/release/keyharbor   # headless launch check
 scripts/dev.sh scripts/ui-e2e-linux.sh /cache/target/release/keyharbor redis-standalone /work/.e2e-out redis-ssh  # drive the real window, screenshots
+scripts/dev.sh scripts/ui-e2e-sidebar.sh /cache/target/release/keyharbor /work/.e2e-sidebar   # sidebar folders: drag, reorder, persistence
+scripts/dev.sh scripts/ui-e2e-snapshots.sh /cache/target/release/keyharbor redis-standalone /work/.e2e-snap   # snapshots: capture, viewer, compare, restore, undo
 ```
 
 `scripts/dev.sh` starts the Redis fixtures and generates throwaway TLS test certificates (`docker/tls/`, git-ignored) on first use. Build output lives in the `kh-target` Docker volume (`/cache/target` inside the container); copy bundles out with

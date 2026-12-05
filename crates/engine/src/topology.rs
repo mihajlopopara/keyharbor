@@ -15,6 +15,10 @@
 //! - The master is looked up from the sentinels whenever a new data connection
 //!   is opened and verified with ROLE; a READONLY reply or a dropped connection
 //!   forgets it, so the next request follows a failover.
+//! - Before every write all sentinels are asked (`SentinelPool`): the old master
+//!   keeps accepting writes for seconds after its replica was promoted, and
+//!   loses them when it is demoted. A write is refused, unsent, while a failover
+//!   runs or when no sentinel answers; reads are never held up.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -528,6 +532,155 @@ pub(crate) async fn resolve_master(p: &ConnectionProfile, secrets: &Secrets) -> 
     }
 }
 
+/// What the sentinels say about the master, taken together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MasterView {
+    pub addr: (String, u16),
+    /// A sentinel is failing over now, or they disagree about the master.
+    pub failover: bool,
+}
+
+/// One sentinel's answer. `epoch` is unknown when `SENTINEL MASTER` is refused
+/// (ACL) and only the address could be asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Vote {
+    addr: (String, u16),
+    epoch: Option<u64>,
+    failover: bool,
+}
+
+/// The newest configuration wins (the failover's leader switches first, the
+/// other sentinels follow within seconds).
+fn decide(votes: &[Vote]) -> Option<MasterView> {
+    let top = votes.iter().filter_map(|v| v.epoch).max();
+    let newest: Vec<&Vote> = votes.iter().filter(|v| v.epoch == top).collect();
+    let addr = newest.first()?.addr.clone();
+    Some(MasterView {
+        failover: votes.iter().any(|v| v.failover) || newest.iter().any(|v| v.addr != addr),
+        addr,
+    })
+}
+
+fn parse_vote(v: &Value) -> Option<Vote> {
+    let mut f: HashMap<String, String> = crate::keyspace::pairs(v)
+        .iter()
+        .filter_map(|(k, v)| Some((value_string(k)?, value_string(v)?)))
+        .collect();
+    let host = f.remove("ip").filter(|h| !h.is_empty())?;
+    Some(Vote {
+        addr: (host, f.get("port")?.parse().ok()?),
+        epoch: f.get("config-epoch").and_then(|e| e.parse().ok()),
+        failover: f
+            .get("flags")
+            .is_some_and(|x| x.split(',').any(|x| x == "failover_in_progress")),
+    })
+}
+
+/// A sentinel that doesn't answer is left out this long, so a dead one
+/// doesn't slow down every write.
+const SENTINEL_RETRY: Duration = Duration::from_secs(10);
+/// Longest wait for one sentinel before a write (or the connect timeout, if shorter).
+const SENTINEL_WAIT_MS: u32 = 2000;
+
+/// Connections to a session's sentinels, kept open: they are asked before every write.
+#[derive(Default)]
+pub(crate) struct SentinelPool {
+    nodes: std::sync::Mutex<HashMap<String, PoolNode>>,
+}
+
+#[derive(Default, Clone)]
+struct PoolNode {
+    con: Option<redis::aio::MultiplexedConnection>,
+    retry_at: Option<Instant>,
+}
+
+impl SentinelPool {
+    /// Asks every sentinel (`None`: no usable answer).
+    pub(crate) async fn view(&self, p: &ConnectionProfile, secrets: &Secrets) -> Option<MasterView> {
+        let all: Vec<&str> = p
+            .sentinel
+            .nodes
+            .iter()
+            .map(|n| n.trim())
+            .filter(|n| !n.is_empty())
+            .collect();
+        let now = Instant::now();
+        let due: Vec<&str> = {
+            let nodes = self.nodes.lock().unwrap();
+            let waits = |n: &str| nodes.get(n).and_then(|x| x.retry_at).is_some_and(|t| t > now);
+            all.iter().copied().filter(|n| !waits(n)).collect()
+        };
+        // All of them failed lately: try all again rather than give up.
+        let due = if due.is_empty() { all } else { due };
+        let wait = Duration::from_millis(p.timeouts.connect_ms.clamp(1, SENTINEL_WAIT_MS) as u64);
+        let votes = futures_util::future::join_all(due.into_iter().map(|n| async move {
+            let r = tokio::time::timeout(wait, self.ask(p, secrets, n)).await;
+            let vote = r.unwrap_or(Err(()));
+            let mut nodes = self.nodes.lock().unwrap();
+            let x = nodes.entry(n.to_string()).or_default();
+            x.retry_at = vote.is_err().then(|| Instant::now() + SENTINEL_RETRY);
+            if vote.is_err() {
+                x.con = None;
+            }
+            vote.ok().flatten()
+        }))
+        .await;
+        decide(&votes.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    /// `Err`: not reachable. `Ok(None)`: it answered, but not with a master.
+    async fn ask(&self, p: &ConnectionProfile, secrets: &Secrets, node: &str) -> Result<Option<Vote>, ()> {
+        let name = p.sentinel.master_name.trim();
+        let cached = self.nodes.lock().unwrap().get(node).and_then(|x| x.con.clone());
+        if let Some(mut c) = cached {
+            if let Ok(v) = ask_master(&mut c, name).await {
+                return Ok(v);
+            }
+        }
+        let (sp, ss) = sentinel_profile(p, node, secrets).map_err(|_| ())?;
+        let built = build_client(&sp, &ss, 0, None).map_err(|_| ())?;
+        let mut c = built
+            .client
+            .get_multiplexed_async_connection_with_config(&built.config)
+            .await
+            .map_err(|_| ())?;
+        let v = ask_master(&mut c, name).await?;
+        self.nodes.lock().unwrap().entry(node.to_string()).or_default().con = Some(c);
+        Ok(v)
+    }
+}
+
+async fn ask_master(c: &mut redis::aio::MultiplexedConnection, name: &str) -> Result<Option<Vote>, ()> {
+    let lost = |e: &redis::RedisError| e.is_io_error() || e.is_timeout() || e.is_connection_dropped();
+    match redis::cmd("SENTINEL")
+        .arg("MASTER")
+        .arg(name)
+        .query_async::<Value>(c)
+        .await
+    {
+        Ok(v) => Ok(parse_vote(&v)),
+        Err(e) if lost(&e) => Err(()),
+        // Refused (ACL): the address alone.
+        Err(_) => match redis::cmd("SENTINEL")
+            .arg("GET-MASTER-ADDR-BY-NAME")
+            .arg(name)
+            .query_async::<Value>(c)
+            .await
+        {
+            Ok(Value::Array(xs)) if xs.len() == 2 => Ok(value_string(&xs[0])
+                .zip(value_string(&xs[1]).and_then(|p| p.parse().ok()))
+                .map(|addr| Vote {
+                    addr,
+                    epoch: None,
+                    failover: false,
+                })),
+            Ok(_) => Ok(None),
+            Err(e) if lost(&e) => Err(()),
+            Err(_) => Ok(None),
+        },
+    }
+}
+
 /// The profile used for data connections: for Sentinel, the current master.
 pub(crate) fn with_endpoint(p: &ConnectionProfile, host: &str, port: u16) -> ConnectionProfile {
     let mut d = p.clone();
@@ -968,6 +1121,51 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_sentinel_configuration_decides() {
+        let v = |h: &str, epoch: Option<u64>, failover| Vote {
+            addr: (h.into(), 6379),
+            epoch,
+            failover,
+        };
+        let is = |votes: &[Vote], h: &str, failover| {
+            let m = decide(votes).unwrap();
+            assert_eq!((m.addr.0.as_str(), m.failover), (h, failover), "{votes:?}");
+        };
+        is(&[v("a", Some(3), false), v("a", Some(3), false)], "a", false);
+        // Only the leader knows the new master yet.
+        is(&[v("a", Some(3), false), v("b", Some(4), false)], "b", false);
+        // A running failover holds writes, whoever reports it.
+        is(&[v("a", Some(3), false), v("a", Some(3), true)], "a", true);
+        // No epochs (ACL): a disagreement can't be resolved.
+        is(&[v("a", None, false), v("b", None, false)], "a", true);
+        is(&[v("a", None, false), v("a", None, false)], "a", false);
+        is(&[v("a", None, false), v("b", Some(4), false)], "b", false);
+        assert!(decide(&[]).is_none());
+    }
+
+    #[test]
+    fn sentinel_master_reply_in_both_protocols() {
+        let b = |s: &str| Value::BulkString(s.as_bytes().to_vec());
+        let kv = [
+            ("name", "m"),
+            ("ip", "10.0.0.1"),
+            ("port", "6379"),
+            ("flags", "master,failover_in_progress,force_failover"),
+            ("config-epoch", "7"),
+        ];
+        let want = Vote {
+            addr: ("10.0.0.1".into(), 6379),
+            epoch: Some(7),
+            failover: true,
+        };
+        let flat = Value::Array(kv.iter().flat_map(|(k, v)| [b(k), b(v)]).collect());
+        let map = Value::Map(kv.iter().map(|(k, v)| (b(k), b(v))).collect());
+        assert_eq!(parse_vote(&flat), Some(want.clone()));
+        assert_eq!(parse_vote(&map), Some(want));
+        assert_eq!(parse_vote(&Value::Nil), None);
+    }
 
     #[test]
     fn parses_cluster_nodes_with_hostnames_and_migration() {

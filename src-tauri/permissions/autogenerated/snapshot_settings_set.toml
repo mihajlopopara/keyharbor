@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-settings-set"
+description = "Enables the snapshot_settings_set command without any pre-configured scope."
+commands.allow = ["snapshot_settings_set"]
+
+[[permission]]
+identifier = "deny-snapshot-settings-set"
+description = "Denies the snapshot_settings_set command without any pre-configured scope."
+commands.deny = ["snapshot_settings_set"]

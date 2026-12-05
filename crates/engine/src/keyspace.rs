@@ -141,7 +141,7 @@ pub struct KeyDetails {
     pub duration_ms: f64,
 }
 
-fn bytes_of(v: &Value) -> Option<Vec<u8>> {
+pub(crate) fn bytes_of(v: &Value) -> Option<Vec<u8>> {
     match v {
         Value::BulkString(b) => Some(b.clone()),
         Value::SimpleString(s) => Some(s.as_bytes().to_vec()),
@@ -153,18 +153,18 @@ fn bytes_of(v: &Value) -> Option<Vec<u8>> {
     }
 }
 
-fn string_of(v: &Value) -> Option<String> {
+pub(crate) fn string_of(v: &Value) -> Option<String> {
     bytes_of(v).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-fn int_of(v: &Value) -> Option<i64> {
+pub(crate) fn int_of(v: &Value) -> Option<i64> {
     match v {
         Value::Int(i) => Some(*i),
         other => string_of(other)?.parse().ok(),
     }
 }
 
-fn items(v: &Value) -> Option<&[Value]> {
+pub(crate) fn items(v: &Value) -> Option<&[Value]> {
     match v {
         Value::Array(xs) | Value::Set(xs) => Some(xs),
         _ => None,
@@ -176,7 +176,7 @@ fn protocol(msg: &str) -> EngineError {
 }
 
 /// Flat `[k, v, k, v]` (RESP2), nested `[[k, v], …]` or a map (RESP3) → pairs.
-fn pairs(v: &Value) -> Vec<(Value, Value)> {
+pub(crate) fn pairs(v: &Value) -> Vec<(Value, Value)> {
     match v {
         Value::Map(kv) => kv.clone(),
         Value::Array(xs) if xs.iter().all(|x| matches!(x, Value::Array(p) if p.len() == 2)) && !xs.is_empty() => xs

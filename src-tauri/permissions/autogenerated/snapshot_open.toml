@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-open"
+description = "Enables the snapshot_open command without any pre-configured scope."
+commands.allow = ["snapshot_open"]
+
+[[permission]]
+identifier = "deny-snapshot-open"
+description = "Denies the snapshot_open command without any pre-configured scope."
+commands.deny = ["snapshot_open"]

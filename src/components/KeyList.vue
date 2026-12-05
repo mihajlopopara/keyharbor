@@ -14,11 +14,13 @@ import type { EngineError } from '@/lib/bindings/EngineError'
 import { errorKindLabel, ipc } from '@/lib/ipc'
 import { argText, displayBytes, formatTtl, KEY_TYPES, toPattern, typeColor } from '@/lib/keys'
 import type { OpenTab } from '@/stores/connections'
+import type { CaptureScope } from '@/lib/bindings/CaptureScope'
+import { useSnapshots } from '@/stores/snapshots'
 import { ancestorIds, buildIndex, visibleRows, type GroupMode, type TreeRow } from '@/lib/keyTree'
 import { liveTtl, useNow } from '@/lib/ttl'
 
 const props = defineProps<{ tab: OpenTab; selected: string | null }>()
-const emit = defineEmits<{ select: [KeyEntry]; add: []; delete: [KeyEntry] }>()
+const emit = defineEmits<{ select: [KeyEntry]; add: []; delete: [KeyEntry]; bulkDone: [] }>()
 
 const PAGE_TARGET = 500
 // TTLs count down live: snapshot from the scan minus the time since it was read.
@@ -152,7 +154,7 @@ function patch(entry: KeyEntry | null, removedB64?: string) {
   }
   scheduleIndex()
 }
-defineExpose({ restart, patch })
+defineExpose({ restart, patch, currentScope: () => currentScope() })
 
 /** Short node label: strip the prefix/suffix all node addresses share
  *  (redis-cluster-1:6379, -2:6379 → "1", "2"). Full address on hover. */
@@ -197,25 +199,50 @@ const bulkItems = (open: (a: BulkKind) => void) => [
   { label: 'Set TTL…', icon: 'pi pi-clock', command: () => open('expire') },
   { label: 'Remove TTL…', icon: 'pi pi-eraser', command: () => open('persist') },
 ]
-const folderMenuItems = computed(() =>
-  bulkItems((action) => {
+const snap = useSnapshots()
+// New items go at the END of the menus so the existing UI-E2E coordinates hold.
+const folderMenuItems = computed(() => [
+  ...bulkItems((action) => {
     if (menuFolder.value) bulk.value = { pattern: menuFolder.value.pattern, source: `folder ${menuFolder.value.label}`, action }
   }),
-)
+  { separator: true },
+  {
+    label: 'Snapshot folder…',
+    icon: 'pi pi-camera',
+    command: () => {
+      const f = menuFolder.value
+      if (f) snap.openCapture({ tabId: props.tab.tabId, scope: { kind: 'pattern', pattern: { text: f.pattern }, type_filter: typeFilter.value === 'all' ? null : typeFilter.value }, sourceLabel: `folder ${f.label}` })
+    },
+  },
+])
+/** Capture prefill for the toolbar camera and ⌘⇧S: the search (+ type filter), or the whole db. */
+function currentScope(): { scope: CaptureScope; sourceLabel?: string } {
+  const q = search.value.trim()
+  if (!q) return { scope: { kind: 'db' } }
+  return { scope: { kind: 'pattern', pattern: { text: toPattern(q) }, type_filter: typeFilter.value === 'all' ? null : typeFilter.value }, sourceLabel: `search "${q}"` }
+}
+function snapshotSearch() {
+  snap.openCapture({ tabId: props.tab.tabId, ...currentScope() })
+}
 function openFolderMenu(e: MouseEvent, row: TreeRow) {
   if (row.kind !== 'folder' || !row.pattern) return
   menuFolder.value = { pattern: row.pattern, label: row.path ?? row.label }
   folderMenu.value?.show(e)
 }
 const searchMenu = ref<InstanceType<typeof ContextMenu> | null>(null)
-const searchMenuItems = computed(() =>
-  bulkItems((action) => {
+const searchMenuItems = computed(() => [
+  ...bulkItems((action) => {
     bulk.value = { pattern: toPattern(search.value), source: `search "${search.value.trim()}"`, action }
   }),
-)
+  { separator: true },
+  { label: 'Snapshot matching keys…', icon: 'pi pi-camera', command: () => snapshotSearch() },
+])
 function onBulkClose(changed: boolean) {
   bulk.value = null
-  if (changed) restart()
+  if (changed) {
+    restart()
+    emit('bulkDone') // the workspace refreshes the per-db key counts
+  }
 }
 
 // Reveal a key selected from outside (created, opened) inside closed folders.
@@ -244,6 +271,7 @@ watch(
         <span class="flex-1" />
         <Select v-model="typeFilter" :options="typeOptions" option-label="label" option-value="value" size="small" class="w-28" aria-label="Type filter" />
         <Button v-if="search.trim()" icon="pi pi-list-check" text size="small" aria-label="Bulk action on search results" v-tooltip.bottom="'Bulk action on every key matching the search (preview first)'" @click="searchMenu?.show($event)" />
+        <Button icon="pi pi-camera" text size="small" aria-label="Snapshot" v-tooltip.bottom="'Snapshot… (whole database, or the keys matching the search)'" @click="snapshotSearch" />
         <Button icon="pi pi-refresh" text size="small" aria-label="Rescan" v-tooltip.bottom="'Rescan'" @click="restart" />
       </div>
     </div>

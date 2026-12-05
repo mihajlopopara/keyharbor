@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-import-wait"
+description = "Enables the snapshot_import_wait command without any pre-configured scope."
+commands.allow = ["snapshot_import_wait"]
+
+[[permission]]
+identifier = "deny-snapshot-import-wait"
+description = "Denies the snapshot_import_wait command without any pre-configured scope."
+commands.deny = ["snapshot_import_wait"]

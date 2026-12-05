@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-keys"
+description = "Enables the snapshot_keys command without any pre-configured scope."
+commands.allow = ["snapshot_keys"]
+
+[[permission]]
+identifier = "deny-snapshot-keys"
+description = "Denies the snapshot_keys command without any pre-configured scope."
+commands.deny = ["snapshot_keys"]

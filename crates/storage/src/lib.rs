@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use kh_engine::profile::ConnectionProfile;
+use kh_engine::snapshot::{AutoSnapshotSettings, SnapshotKind, SnapshotSummary, SnapshotUsage};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -56,6 +57,20 @@ const MIGRATIONS: &[&str] = &[
         fetched_at INTEGER NOT NULL
     );
     CREATE INDEX command_catalog_profile ON command_catalog (profile_id);",
+    // v4: snapshot library index (files live in <app data>/snapshots/). Rows
+    // are kept when their profile is deleted (Q1).
+    "CREATE TABLE snapshots (
+        id TEXT PRIMARY KEY,
+        file_name TEXT NOT NULL,
+        file_hash TEXT NOT NULL,
+        source_profile_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        created_ms INTEGER NOT NULL,
+        size_bytes INTEGER NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE INDEX snapshots_hash ON snapshots (file_hash);
+    CREATE INDEX snapshots_profile ON snapshots (source_profile_id, created_ms);",
 ];
 
 /// Cached catalogs kept per profile (newest first); older ones are pruned.
@@ -364,6 +379,215 @@ impl Store {
             .unwrap()
             .execute("DELETE FROM scripts WHERE id = ?1", [id])?
             > 0)
+    }
+}
+
+// ---------------------------------------------------------------- snapshots
+
+/// Settings key of the automatic snapshot settings (not `ui.*`: the webview
+/// can't write it through `settings_set`; it goes through validated IPC).
+pub const SNAPSHOT_SETTINGS_KEY: &str = "snapshots.auto";
+
+fn kind_tag(k: SnapshotKind) -> &'static str {
+    match k {
+        SnapshotKind::Manual => "manual",
+        SnapshotKind::Automatic => "automatic",
+    }
+}
+
+impl Store {
+    /// Adds or replaces a library entry.
+    pub fn snapshot_put(&self, s: &SnapshotSummary) -> StorageResult<()> {
+        if s.id.trim().is_empty() || s.file_name.trim().is_empty() {
+            return Err(StorageError::Invalid("snapshot id and file name are required".into()));
+        }
+        self.db.lock().unwrap().execute(
+            "INSERT INTO snapshots (id, file_name, file_hash, source_profile_id, kind, created_ms, size_bytes, data)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET file_name = excluded.file_name, file_hash = excluded.file_hash,
+               source_profile_id = excluded.source_profile_id, kind = excluded.kind,
+               created_ms = excluded.created_ms, size_bytes = excluded.size_bytes, data = excluded.data",
+            params![
+                s.id,
+                s.file_name,
+                s.file_hash,
+                s.source_profile_id,
+                kind_tag(s.kind),
+                s.created_ms as i64,
+                s.size_bytes as i64,
+                serde_json::to_string(s)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn snapshot_get(&self, id: &str) -> StorageResult<Option<SnapshotSummary>> {
+        let data: Option<String> = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row("SELECT data FROM snapshots WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        Ok(data.map(|d| serde_json::from_str(&d)).transpose()?)
+    }
+
+    /// Entry with this file hash (duplicate detection on import).
+    pub fn snapshot_by_hash(&self, file_hash: &str) -> StorageResult<Option<SnapshotSummary>> {
+        let data: Option<String> = self
+            .db
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT data FROM snapshots WHERE file_hash = ?1 ORDER BY created_ms LIMIT 1",
+                [file_hash],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(data.map(|d| serde_json::from_str(&d)).transpose()?)
+    }
+
+    /// Newest first; optionally only one source profile and/or kind.
+    pub fn snapshot_list(
+        &self,
+        profile_id: Option<&str>,
+        kind: Option<SnapshotKind>,
+    ) -> StorageResult<Vec<SnapshotSummary>> {
+        let db = self.db.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT data FROM snapshots
+             WHERE (?1 IS NULL OR source_profile_id = ?1) AND (?2 IS NULL OR kind = ?2)
+             ORDER BY created_ms DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map(params![profile_id, kind.map(kind_tag)], |r| r.get::<_, String>(0))?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
+    /// Changes an entry (rename, note) and returns it.
+    pub fn snapshot_update(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut SnapshotSummary) -> StorageResult<()>,
+    ) -> StorageResult<SnapshotSummary> {
+        let mut s = self
+            .snapshot_get(id)?
+            .ok_or_else(|| StorageError::NotFound(format!("snapshot {id}")))?;
+        change(&mut s)?;
+        self.snapshot_put(&s)?;
+        Ok(s)
+    }
+
+    pub fn snapshot_delete(&self, id: &str) -> StorageResult<bool> {
+        Ok(self
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM snapshots WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// Replaces the whole index (rebuild from the files).
+    pub fn snapshot_replace_all(&self, entries: &[SnapshotSummary]) -> StorageResult<()> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("DELETE FROM snapshots", [])?;
+        for s in entries {
+            tx.execute(
+                "INSERT INTO snapshots (id, file_name, file_hash, source_profile_id, kind, created_ms, size_bytes, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    s.id,
+                    s.file_name,
+                    s.file_hash,
+                    s.source_profile_id,
+                    kind_tag(s.kind),
+                    s.created_ms as i64,
+                    s.size_bytes as i64,
+                    serde_json::to_string(s)?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn snapshot_usage(&self) -> StorageResult<SnapshotUsage> {
+        let db = self.db.lock().unwrap();
+        let (count, bytes, auto_count, auto_bytes): (i64, i64, i64, i64) = db.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0),
+                    COALESCE(SUM(kind = 'automatic'), 0), COALESCE(SUM(CASE WHEN kind = 'automatic' THEN size_bytes END), 0)
+             FROM snapshots",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(SnapshotUsage {
+            count: count as f64,
+            bytes: bytes as f64,
+            auto_count: auto_count as f64,
+            auto_bytes: auto_bytes as f64,
+        })
+    }
+
+    /// Automatic snapshots beyond the retention limits, oldest
+    /// first: keep the newest `keep_count` whose total size stays within
+    /// `keep_bytes`. Manual snapshots are never returned.
+    pub fn snapshot_retention_excess(&self, keep_count: u32, keep_bytes: f64) -> StorageResult<Vec<SnapshotSummary>> {
+        let autos = self.snapshot_list(None, Some(SnapshotKind::Automatic))?; // newest first
+        let mut kept = 0u32;
+        let mut bytes = 0f64;
+        let mut out = vec![];
+        for s in autos {
+            if kept < keep_count && bytes + s.size_bytes <= keep_bytes {
+                kept += 1;
+                bytes += s.size_bytes;
+            } else {
+                out.push(s);
+            }
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// Applies the retention limits: deletes the files (in
+    /// `dir`) and index rows of the automatic snapshots beyond them, oldest
+    /// first, never the one named in `keep_id` (the copy just saved). Returns
+    /// what was removed. File names are checked to be plain names in `dir`.
+    pub fn snapshot_enforce_retention(
+        &self,
+        dir: &Path,
+        keep_count: u32,
+        keep_bytes: f64,
+        keep_id: Option<&str>,
+    ) -> StorageResult<Vec<SnapshotSummary>> {
+        let mut removed = vec![];
+        for s in self.snapshot_retention_excess(keep_count, keep_bytes)? {
+            if Some(s.id.as_str()) == keep_id {
+                continue;
+            }
+            let n = &s.file_name;
+            if !n.is_empty() && !n.contains('/') && !n.contains('\\') && !n.contains("..") {
+                match std::fs::remove_file(dir.join(n)) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(StorageError::Invalid(format!("cannot delete {n}: {e}"))),
+                }
+            }
+            self.snapshot_delete(&s.id)?;
+            removed.push(s);
+        }
+        Ok(removed)
+    }
+
+    pub fn snapshot_settings(&self) -> StorageResult<AutoSnapshotSettings> {
+        Ok(self
+            .get_setting(SNAPSHOT_SETTINGS_KEY)?
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default())
+    }
+
+    /// Stores validated settings (the caller validates; this checks again).
+    pub fn set_snapshot_settings(&self, s: &AutoSnapshotSettings) -> StorageResult<()> {
+        s.validate().map_err(StorageError::Invalid)?;
+        self.set_setting(SNAPSHOT_SETTINGS_KEY, &serde_json::to_value(s)?)
     }
 }
 
@@ -713,6 +937,171 @@ mod tests {
         assert!(s.delete_profile(&p.id).unwrap());
         assert_eq!(s.catalog_get(&format!("{}|redis|7.4|", p.id)).unwrap(), None);
         assert_eq!(s.catalog_get("other|redis|8.2|").unwrap().as_deref(), Some("{}"));
+    }
+
+    fn snap(id: &str, profile: &str, kind: SnapshotKind, created: f64, size: f64) -> SnapshotSummary {
+        SnapshotSummary {
+            id: id.into(),
+            name: format!("snap {id}"),
+            kind,
+            source_profile_id: profile.into(),
+            source_name: "local".into(),
+            created_ms: created,
+            size_bytes: size,
+            file_hash: format!("hash-{id}"),
+            file_name: format!("{id}.khsnap"),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn v3_database_upgrades_to_v4_with_data_intact() {
+        let dir = std::env::temp_dir().join(format!("kh-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kh.sqlite");
+        // A v3 database as 0.4.x shipped it: profile, script, catalog, setting.
+        let c = Connection::open(&path).unwrap();
+        for m in &MIGRATIONS[..3] {
+            c.execute_batch(m).unwrap();
+        }
+        c.pragma_update(None, "user_version", 3).unwrap();
+        let p = sample();
+        c.execute(
+            "INSERT INTO profiles (id, data, created_at, updated_at) VALUES (?1, ?2, 0, 0)",
+            params![p.id, serde_json::to_string(&p).unwrap()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO scripts (id, name, body, updated_at) VALUES ('s1', 'n', 'return 1', 0)",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO command_catalog (identity, profile_id, data, fetched_at) VALUES ('i', ?1, '{}', 0)",
+            [&p.id],
+        )
+        .unwrap();
+        c.execute("INSERT INTO settings (key, value) VALUES ('ui.theme', '\"dark\"')", [])
+            .unwrap();
+        drop(c);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.schema_version().unwrap(), 4);
+        assert_eq!(s.list_profiles().unwrap().len(), 1);
+        assert_eq!(s.list_scripts().unwrap().len(), 1);
+        assert_eq!(s.catalog_get("i").unwrap().as_deref(), Some("{}"));
+        assert_eq!(s.get_setting("ui.theme").unwrap(), Some(serde_json::json!("dark")));
+        assert!(s.snapshot_list(None, None).unwrap().is_empty());
+        s.snapshot_put(&snap("a", &p.id, SnapshotKind::Manual, 1.0, 10.0))
+            .unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.snapshot_list(None, None).unwrap().len(), 1, "reopen keeps v4 data");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn snapshot_index_crud_filters_and_profile_deletion() {
+        let s = Store::open_in_memory().unwrap();
+        let p = sample();
+        s.save_profile(&p).unwrap();
+        s.snapshot_put(&snap("a", &p.id, SnapshotKind::Manual, 1.0, 10.0))
+            .unwrap();
+        s.snapshot_put(&snap("b", &p.id, SnapshotKind::Automatic, 2.0, 20.0))
+            .unwrap();
+        s.snapshot_put(&snap("c", "other", SnapshotKind::Manual, 3.0, 30.0))
+            .unwrap();
+        let all: Vec<String> = s.snapshot_list(None, None).unwrap().into_iter().map(|x| x.id).collect();
+        assert_eq!(all, ["c", "b", "a"], "newest first");
+        assert_eq!(s.snapshot_list(Some(&p.id), None).unwrap().len(), 2);
+        assert_eq!(
+            s.snapshot_list(Some(&p.id), Some(SnapshotKind::Automatic)).unwrap()[0].id,
+            "b"
+        );
+        assert_eq!(s.snapshot_by_hash("hash-c").unwrap().unwrap().id, "c");
+        assert!(s.snapshot_by_hash("nope").unwrap().is_none());
+        let r = s
+            .snapshot_update("a", |x| {
+                x.name = "renamed".into();
+                x.note = Some("before deploy".into());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(s.snapshot_get("a").unwrap().unwrap(), r);
+        assert!(s.snapshot_update("zz", |_| Ok(())).is_err());
+        let u = s.snapshot_usage().unwrap();
+        assert_eq!((u.count, u.bytes, u.auto_count, u.auto_bytes), (3.0, 60.0, 1.0, 20.0));
+        // Q1: deleting the profile keeps its snapshots.
+        assert!(s.delete_profile(&p.id).unwrap());
+        assert_eq!(s.snapshot_list(Some(&p.id), None).unwrap().len(), 2);
+        assert!(s.snapshot_delete("a").unwrap());
+        assert!(!s.snapshot_delete("a").unwrap());
+        s.snapshot_replace_all(&[snap("z", "x", SnapshotKind::Manual, 9.0, 1.0)])
+            .unwrap();
+        assert_eq!(s.snapshot_list(None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn retention_returns_oldest_automatic_snapshots_beyond_the_limits() {
+        let s = Store::open_in_memory().unwrap();
+        for i in 0..6 {
+            s.snapshot_put(&snap(&format!("a{i}"), "p", SnapshotKind::Automatic, i as f64, 100.0))
+                .unwrap();
+        }
+        s.snapshot_put(&snap("m", "p", SnapshotKind::Manual, 0.5, 1e12))
+            .unwrap();
+        let ids = |v: Vec<SnapshotSummary>| v.into_iter().map(|x| x.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.snapshot_retention_excess(4, 1e9).unwrap()), ["a0", "a1"]);
+        assert_eq!(
+            ids(s.snapshot_retention_excess(50, 250.0).unwrap()),
+            ["a0", "a1", "a2", "a3"]
+        );
+        assert!(s.snapshot_retention_excess(50, 1e9).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retention_deletes_files_and_rows_but_keeps_manual_and_the_new_copy() {
+        let s = Store::open_in_memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("kh-ret-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            let x = snap(&format!("a{i}"), "p", SnapshotKind::Automatic, i as f64, 100.0);
+            std::fs::write(dir.join(&x.file_name), b"x").unwrap();
+            s.snapshot_put(&x).unwrap();
+        }
+        let m = snap("m", "p", SnapshotKind::Manual, 0.0, 1e12);
+        std::fs::write(dir.join(&m.file_name), b"x").unwrap();
+        s.snapshot_put(&m).unwrap();
+        // The newest copy (a5) is larger than the byte limit alone: it is kept anyway.
+        let mut big = snap("a5", "p", SnapshotKind::Automatic, 9.0, 1000.0);
+        big.file_name = "a5.khsnap".into();
+        std::fs::write(dir.join(&big.file_name), b"x").unwrap();
+        s.snapshot_put(&big).unwrap();
+        let removed = s.snapshot_enforce_retention(&dir, 3, 250.0, Some("a5")).unwrap();
+        let ids: Vec<String> = removed.iter().map(|x| x.id.clone()).collect();
+        assert_eq!(ids, ["a0", "a1", "a2"]);
+        for id in ["a0", "a1", "a2"] {
+            assert!(!dir.join(format!("{id}.khsnap")).exists());
+            assert!(s.snapshot_get(id).unwrap().is_none());
+        }
+        for id in ["a3", "a4", "a5", "m"] {
+            assert!(dir.join(format!("{id}.khsnap")).exists(), "{id}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn snapshot_settings_default_and_validated() {
+        let s = Store::open_in_memory().unwrap();
+        assert_eq!(s.snapshot_settings().unwrap(), AutoSnapshotSettings::default());
+        let mut a = AutoSnapshotSettings {
+            enabled: false,
+            keep_count: 7,
+            ..Default::default()
+        };
+        s.set_snapshot_settings(&a).unwrap();
+        assert_eq!(s.snapshot_settings().unwrap(), a);
+        a.keep_count = 0;
+        assert!(s.set_snapshot_settings(&a).is_err());
     }
 
     #[test]

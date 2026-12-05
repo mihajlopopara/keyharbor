@@ -7,7 +7,7 @@
 .DS_Store
 .env
 /docker/tls/
-/.e2e-out/
+/.e2e-*/
 /.pnpm-store/
 # Internal planning docs, kept locally only
 /TASKS.md

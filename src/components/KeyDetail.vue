@@ -20,12 +20,15 @@ import { checkCas, evalArgs, LUA, runAll, WriteConflict } from '@/lib/writes'
 import { liveTtl, useNow } from '@/lib/ttl'
 import { formatScore, SCORE_VIEWS, type ScoreView } from '@/lib/scoreTime'
 import type { OpenTab } from '@/stores/connections'
+import { useSnapshots } from '@/stores/snapshots'
 import ByteEditor from './ByteEditor.vue'
+import UndoCopyDialog from './UndoCopyDialog.vue'
 
 const props = defineProps<{ tab: OpenTab; entry: KeyEntry | null; creating: boolean }>()
 const emit = defineEmits<{ changed: [KeyEntry]; removed: [string]; created: [KeyEntry]; cancelCreate: [] }>()
 const confirm = useConfirm()
 const toast = useToast()
+const snap = useSnapshots()
 
 const PAGE = 200
 const MAX_BYTES = 1024 * 1024
@@ -231,23 +234,42 @@ async function rename() {
   }
 }
 
+// Delete: confirm, then the undo copy (UndoCopyDialog), then UNLINK and the result toast.
+const pendingDelete = ref<{ key: Arg; name: string; b64: string } | null>(null)
 function removeKey() {
   if (!keyArg.value || !props.entry) return
   const b64 = props.entry.key.b64
+  const undo = snap.undoOn()
   confirm.require({
     header: 'Delete key',
-    message: `Delete "${keyName.value}"?\n\nServer: ${props.tab.profile.name}  ·  db ${props.tab.db}`,
+    message: `Delete "${keyName.value}"?\n\nServer: ${props.tab.profile.name}  ·  db ${props.tab.db}${undo ? '\n\nAn undo copy is saved first.' : ''}`,
     acceptProps: { label: 'Delete', severity: 'danger', size: 'small' },
     rejectProps: { label: 'Cancel', severity: 'secondary', text: true, size: 'small' },
-    accept: async () => {
-      try {
-        await runAll(target.value, [[argText('UNLINK'), keyArg.value!]])
-        emit('removed', b64)
-      } catch (e) {
-        report(e)
-      }
+    accept: () => {
+      pendingDelete.value = { key: keyArg.value!, name: keyName.value, b64 }
     },
   })
+}
+async function finishDelete(snapshotId: string | null) {
+  const p = pendingDelete.value
+  pendingDelete.value = null
+  if (!p) return
+  try {
+    await runAll(target.value, [[argText('UNLINK'), p.key]])
+    emit('removed', p.b64)
+    if (snapshotId) snap.bump()
+    snap.resultToast({ summary: `Deleted ${p.name}`, detail: `${p.name} · ${props.tab.profile.name} · db ${props.tab.db}`, snapshotId })
+  } catch (e) {
+    report(e)
+  }
+}
+function cancelDelete(message: string | null) {
+  pendingDelete.value = null
+  if (message) toast.add({ severity: 'info', summary: message, life: 4000 })
+}
+function snapshotKey() {
+  if (!props.entry) return
+  snap.openCapture({ tabId: props.tab.tabId, scope: { kind: 'key', key: argBlob(props.entry.key) }, keyText: keyName.value })
 }
 defineExpose({ removeKey })
 
@@ -438,8 +460,9 @@ watch(
       <span class="kh-label">TTL (s)</span>
       <InputText v-model="ttlInput" size="small" class="w-20 tabular-nums" placeholder="∞" :disabled="readOnly" aria-label="TTL seconds" @input="ttlEdited = true" @focus="ttlFocused = true" @blur="ttlFocused = false" @keydown.enter="saveTtl" />
       <Button icon="pi pi-check" size="small" text aria-label="Apply TTL" v-tooltip.bottom="'Apply TTL (empty = no expiry)'" :disabled="readOnly" @click="saveTtl" />
-      <Button icon="pi pi-refresh" size="small" text aria-label="Reload" v-tooltip.bottom="'Reload'" :loading="loading" @click="load()" />
-      <Button icon="pi pi-trash" size="small" text severity="danger" aria-label="Delete key" v-tooltip.bottom="'Delete key'" :disabled="readOnly" @click="removeKey" />
+      <Button icon="pi pi-refresh" size="small" text aria-label="Reload" v-tooltip.bottom="'Reload'" :loading="loading" :disabled="!!pendingDelete" @click="load()" />
+      <Button icon="pi pi-camera" size="small" text aria-label="Snapshot this key" v-tooltip.bottom="'Snapshot this key…'" :disabled="!!pendingDelete" @click="snapshotKey" />
+      <Button icon="pi pi-trash" size="small" text severity="danger" aria-label="Delete key" v-tooltip.bottom="'Delete key'" :disabled="readOnly || !!pendingDelete" @click="removeKey" />
     </div>
     <div v-if="details" class="kh-muted flex gap-4 border-b kh-border px-2 py-0.5 text-[10.5px]">
       <span>{{ details.key_type === 'string' ? 'size' : 'length' }}: {{ details.len?.toLocaleString() ?? '—' }}</span>
@@ -553,5 +576,6 @@ watch(
         </div>
       </div>
     </template>
+    <UndoCopyDialog v-if="pendingDelete" :tab="tab" :key-arg="pendingDelete.key" :key-name="pendingDelete.name" @done="finishDelete" @cancel="cancelDelete" />
   </div>
 </template>

@@ -34,6 +34,36 @@ import type { ScriptItem } from './bindings/ScriptItem'
 import type { SecretStatus } from './bindings/SecretStatus'
 import type { SessionInfo } from './bindings/SessionInfo'
 import type { StoredProfile } from './bindings/StoredProfile'
+import type { CaptureRequest } from './bindings/CaptureRequest'
+import type { ExportReport } from './bindings/ExportReport'
+import type { ExportRequest } from './bindings/ExportRequest'
+import type { ImportResult } from './bindings/ImportResult'
+import type { ImportStart } from './bindings/ImportStart'
+import type { JobProgress } from './bindings/JobProgress'
+import type { RebuildReport } from './bindings/RebuildReport'
+import type { SnapshotHeader } from './bindings/SnapshotHeader'
+import type { SnapshotKeyDetails } from './bindings/SnapshotKeyDetails'
+import type { SnapshotKeysPage } from './bindings/SnapshotKeysPage'
+import type { SnapshotKeysRequest } from './bindings/SnapshotKeysRequest'
+import type { SnapshotListFilter } from './bindings/SnapshotListFilter'
+import type { SnapshotSettings } from './bindings/SnapshotSettings'
+import type { SnapshotSummary } from './bindings/SnapshotSummary'
+import type { SnapshotValueRequest } from './bindings/SnapshotValueRequest'
+import type { CompareKeysPage } from './bindings/CompareKeysPage'
+import type { CompareKeysRequest } from './bindings/CompareKeysRequest'
+import type { CompareRequest } from './bindings/CompareRequest'
+import type { CompareSummary } from './bindings/CompareSummary'
+import type { KeyDiff } from './bindings/KeyDiff'
+import type { RestoreCounts } from './bindings/RestoreCounts'
+import type { RestorePlan } from './bindings/RestorePlan'
+import type { RestorePlanKeysPage } from './bindings/RestorePlanKeysPage'
+import type { RestorePlanKeysRequest } from './bindings/RestorePlanKeysRequest'
+import type { RestorePlanRequest } from './bindings/RestorePlanRequest'
+import type { RestoreReport } from './bindings/RestoreReport'
+import type { RestoreRunRequest } from './bindings/RestoreRunRequest'
+import type { RestoreSelectRequest } from './bindings/RestoreSelectRequest'
+import type { UndoCaptureRequest } from './bindings/UndoCaptureRequest'
+import type { UndoCaptureResult } from './bindings/UndoCaptureResult'
 
 export function isEngineError(e: unknown): e is EngineError {
   return typeof e === 'object' && e !== null && 'kind' in e && 'message' in e
@@ -98,6 +128,40 @@ export const ipc = {
   scriptDelete: (id: string) => call<boolean>('script_delete', { id }),
   settingsGet: (key: string) => call<unknown>('settings_get', { key }),
   settingsSet: (key: string, value: unknown) => call<void>('settings_set', { key, value }),
+  // Snapshots. No call takes a file path: export/import open native dialogs in Rust.
+  snapshotList: (filter: SnapshotListFilter) => call<SnapshotSummary[]>('snapshot_list', { filter }),
+  snapshotOpen: (id: string) => call<SnapshotHeader>('snapshot_open', { id }),
+  snapshotKeys: (req: SnapshotKeysRequest) => call<SnapshotKeysPage>('snapshot_keys', { req }),
+  snapshotValue: (req: SnapshotValueRequest) => call<SnapshotKeyDetails>('snapshot_value', { req }),
+  snapshotRename: (id: string, name: string) => call<SnapshotSummary>('snapshot_rename', { id, name }),
+  snapshotSetNote: (id: string, note: string | null) => call<SnapshotSummary>('snapshot_set_note', { id, note }),
+  snapshotDelete: (id: string) => call<boolean>('snapshot_delete', { id }),
+  snapshotRebuildIndex: () => call<RebuildReport>('snapshot_rebuild_index'),
+  snapshotRevealFolder: () => call<void>('snapshot_reveal_folder'),
+  snapshotSettingsGet: () => call<SnapshotSettings>('snapshot_settings_get'),
+  snapshotSettingsSet: (settings: SnapshotSettings) => call<SnapshotSettings>('snapshot_settings_set', { settings }),
+  /** Resolves when the capture is complete or stopped; stop with `cancel(req.request_id)`. */
+  snapshotCapture: (req: CaptureRequest) => call<SnapshotSummary>('snapshot_capture', { req }),
+  snapshotProgress: (requestId: string) => call<JobProgress | null>('snapshot_progress', { requestId }),
+  /** `null` = the native save dialog was cancelled. */
+  snapshotExport: (req: ExportRequest) => call<ExportReport | null>('snapshot_export', { req }),
+  /** `null` = the native open dialog was cancelled. Then call `snapshotImportWait(start.request_id)`. */
+  snapshotImport: () => call<ImportStart | null>('snapshot_import'),
+  snapshotImportWait: (requestId: string) => call<ImportResult>('snapshot_import_wait', { requestId }),
+  // Compare. Progress: snapshotProgress(req.request_id); Stop: cancel(req.request_id).
+  snapshotCompare: (req: CompareRequest) => call<CompareSummary>('snapshot_compare', { req }),
+  compareKeys: (req: CompareKeysRequest) => call<CompareKeysPage>('compare_keys', { req }),
+  compareKey: (compareId: string, key: Arg) => call<KeyDiff>('compare_key', { compareId, key }),
+  compareDiscard: (compareId: string) => call<boolean>('compare_discard', { compareId }),
+  // Restore. The engine holds the plan and its selection.
+  restorePlan: (req: RestorePlanRequest) => call<RestorePlan>('restore_plan', { req }),
+  restorePlanKeys: (req: RestorePlanKeysRequest) => call<RestorePlanKeysPage>('restore_plan_keys', { req }),
+  restoreSelect: (req: RestoreSelectRequest) => call<RestoreCounts>('restore_select', { req }),
+  /** Runs the plan once. Overwrite / TTL only / delete need `undo_snapshot_id` (from undoCapture) or `accept_unavailable`. */
+  restoreRun: (req: RestoreRunRequest) => call<RestoreReport>('restore_run', { req }),
+  restoreDiscard: (planId: string) => call<boolean>('restore_discard', { planId }),
+  /** Undo copy before bulkRun / key delete / restoreRun. Either `snapshot` or `unavailable` is set. */
+  undoCapture: (req: UndoCaptureRequest) => call<UndoCaptureResult>('undo_capture', { req }),
 }
 
 /**

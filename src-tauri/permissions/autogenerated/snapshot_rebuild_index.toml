@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snapshot-rebuild-index"
+description = "Enables the snapshot_rebuild_index command without any pre-configured scope."
+commands.allow = ["snapshot_rebuild_index"]
+
+[[permission]]
+identifier = "deny-snapshot-rebuild-index"
+description = "Denies the snapshot_rebuild_index command without any pre-configured scope."
+commands.deny = ["snapshot_rebuild_index"]

@@ -98,3 +98,7 @@ input, textarea, .kh-selectable { user-select: text; }
 ::-webkit-scrollbar { width: 9px; height: 9px; }
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--kh-muted) 45%, transparent); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* Destructive menu items (Delete…): red label and icon. Menus are teleported, so this is global. */
+.kh-menu-danger .p-menu-item-label, .kh-menu-danger .p-menu-item-icon,
+.kh-menu-danger .p-contextmenu-item-label, .kh-menu-danger .p-contextmenu-item-icon { color: var(--kh-danger); }

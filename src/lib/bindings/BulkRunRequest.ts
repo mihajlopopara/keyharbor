@@ -3,6 +3,10 @@ import type { BulkAction } from "./BulkAction";
 
 export type BulkRunRequest = { request_id: string, connection_id: string, plan_id: string, action: BulkAction, 
 /**
+ * Production connection: the typed number of keys in the plan.
+ */
+confirmed_keys: number | null, 
+/**
  * Commands per pipeline (default 500).
  */
 batch_size: number | null, };

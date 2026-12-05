@@ -15,6 +15,7 @@ pub mod parser;
 pub mod profile;
 pub mod pubsub;
 pub mod slot;
+pub mod snapshot;
 pub mod ssh;
 pub mod topology;
 pub mod value;

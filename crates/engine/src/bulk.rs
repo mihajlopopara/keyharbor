@@ -26,6 +26,7 @@ use ts_rs::TS;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::keyspace::{KeyEntry, ScanRequest};
 use crate::manager::Engine;
+use crate::profile::Environment;
 use crate::topology::PipelineRoute;
 use crate::value::{Arg, Blob};
 
@@ -85,6 +86,19 @@ pub enum BulkAction {
     Persist,
 }
 
+/// The typed count of a destructive run must equal what it would do (the
+/// dialogs ask for it; this is the same rule where the writes happen).
+pub(crate) fn require_confirmed(typed: Option<f64>, n: usize, what: &str) -> EngineResult<()> {
+    if typed == Some(n as f64) {
+        return Ok(());
+    }
+    Err(EngineError {
+        kind: ErrorKind::InvalidInput,
+        code: Some("CONFIRM_REQUIRED".into()),
+        message: format!("Type {n} to confirm: this changes or deletes {n} {what}. Nothing was changed."),
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, TS)]
 #[ts(export)]
 pub struct BulkRunRequest {
@@ -92,6 +106,9 @@ pub struct BulkRunRequest {
     pub connection_id: String,
     pub plan_id: String,
     pub action: BulkAction,
+    /// Production connection: the typed number of keys in the plan.
+    #[serde(default)]
+    pub confirmed_keys: Option<f64>,
     /// Commands per pipeline (default 500).
     pub batch_size: Option<u32>,
 }
@@ -137,6 +154,9 @@ pub struct BulkProgress {
     /// Running: keys in the plan.
     pub total: f64,
 }
+
+/// Exact key bytes, each with the Cluster node that returned it (when known).
+pub(crate) type KeyNodes = Vec<(Vec<u8>, Option<String>)>;
 
 struct StoredPlan {
     connection_id: String,
@@ -203,6 +223,21 @@ impl Engine {
         let before = plans.len();
         plans.retain(|(id, _)| id != plan_id);
         plans.len() != before
+    }
+
+    /// The exact key list of a plan (for its undo copy), without taking it.
+    pub(crate) fn bulk_plan_keys(&self, plan_id: &str, connection_id: &str) -> EngineResult<(u32, KeyNodes)> {
+        let plans = self.bulk.plans.lock().unwrap();
+        let (_, p) = plans
+            .iter()
+            .find(|(id, p)| id == plan_id && p.connection_id == connection_id)
+            .ok_or_else(|| {
+                EngineError::new(
+                    ErrorKind::InvalidInput,
+                    "this preview is no longer available (already run, discarded or the connection was closed); preview again",
+                )
+            })?;
+        Ok((p.db, p.keys.clone()))
     }
 
     pub(crate) fn bulk_close_for(&self, connection_id: &str) {
@@ -353,6 +388,12 @@ impl Engine {
                 return Err(EngineError::new(ErrorKind::InvalidInput, "TTL must be at least 1 ms"));
             }
         }
+        let session = self.session(&req.connection_id)?;
+        let production = session.profile.environment == Environment::Production;
+        // Sentinel: refused before the preview is used up while a failover runs.
+        if !session.profile.read_only {
+            session.confirm_master().await?;
+        }
         // Take the plan out: a plan can only run once.
         let plan = {
             let mut plans = self.bulk.plans.lock().unwrap();
@@ -365,6 +406,11 @@ impl Engine {
                         "this preview is no longer available (already run, discarded or the connection was closed); preview again",
                     )
                 })?;
+            // A refused run keeps the preview.
+            let keys = plans[i].1.keys.len();
+            if production && keys > 0 {
+                require_confirmed(req.confirmed_keys, keys, "keys on production")?;
+            }
             plans.remove(i).1
         };
         let token = CancellationToken::new();

@@ -35,7 +35,8 @@ pub struct ConsoleInfo {
 pub(crate) struct ConsoleSession {
     connection_id: String,
     node: Option<String>,
-    conn: tokio::sync::Mutex<Option<MultiplexedConnection>>,
+    /// With the master it is connected to (Sentinel).
+    conn: tokio::sync::Mutex<Option<(MultiplexedConnection, Option<(String, u16)>)>>,
     db: AtomicU32,
     in_multi: AtomicBool,
 }
@@ -212,6 +213,27 @@ impl Engine {
         // Hold this console's lock for the whole command: one command at a time.
         let mut guard = console.conn.lock().await;
         let mut reset = false;
+        // Sentinel: a write (or the EXEC of queued ones) only goes to the
+        // confirmed master; on another one the session can't continue.
+        let mut confirmed = None;
+        if mutating || name == "EXEC" {
+            let check = async { self.session(&console.connection_id)?.confirm_master().await };
+            confirmed = match check.await {
+                Ok(m) => m,
+                Err(e) => return (Err(e), false),
+            };
+            if confirmed.is_some() && guard.as_ref().is_some_and(|(_, m)| *m != confirmed) {
+                *guard = None;
+                console.in_multi.store(false, Ordering::SeqCst);
+                return (
+                    Err(crate::manager::sentinel_refusal(
+                        "SENTINEL_MOVED",
+                        "Sentinel moved to another master. The command was not sent and the console session was reset (MULTI/WATCH state is gone); run it again.".into(),
+                    )),
+                    true,
+                );
+            }
+        }
         if guard.is_none() {
             let db = console.db.load(Ordering::SeqCst);
             let direct = match self
@@ -230,7 +252,18 @@ impl Engine {
                 .get_multiplexed_async_connection_with_config(&built.config)
                 .await
             {
-                Ok(c) => *guard = Some(c),
+                Ok(c) => {
+                    let master = match (&direct.endpoint, profile.topology) {
+                        (crate::profile::Endpoint::Tcp { host, port }, crate::profile::Topology::Sentinel) => {
+                            Some((host.clone(), *port))
+                        }
+                        _ => None,
+                    };
+                    if confirmed.is_some() && master != confirmed {
+                        return (Err(crate::manager::master_moved()), false);
+                    }
+                    *guard = Some((c, master));
+                }
                 Err(e) => return (Err(EngineError::from_redis(&e, false)), false),
             }
             // A fresh connection loses MULTI/WATCH state from a previous one.
@@ -238,7 +271,7 @@ impl Engine {
                 reset = true;
             }
         }
-        let con = guard.as_mut().expect("connection set above");
+        let con = &mut guard.as_mut().expect("connection set above").0;
 
         let timeout = match timeout_ms {
             Some(0) => None,

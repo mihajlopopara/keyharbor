@@ -118,7 +118,7 @@ function cell(s: string): string {
 }
 
 /**
- * Per-command coverage matrix (spec §33) as Markdown: availability, routing,
+ * Per-command coverage matrix as Markdown: availability, routing,
  * KeyHarbor UI, risk, session handling and documentation for every command and
  * subcommand of the connected server.
  */

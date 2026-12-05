@@ -653,7 +653,7 @@ pub fn local_only() -> Vec<CommandSpec> {
 }
 
 /// Recomputes KeyHarbor's classification, upgrading commands the local table
-/// does not know to `read` when the server flags them read-only (D25).
+/// does not know to `read` when the server flags them read-only.
 pub fn refresh_classification(specs: &mut [CommandSpec]) {
     for s in specs {
         let args: Vec<Vec<u8>> = s.name.split(' ').map(|p| p.as_bytes().to_vec()).collect();
@@ -874,7 +874,7 @@ impl crate::Engine {
 
     /// Builds the catalog for this session from server data (fresh or cached)
     /// or, with `None`, from the local table. Reads the user's ACL rules and
-    /// installs the server flags used by the read-only gate (D25).
+    /// installs the server flags used by the read-only gate.
     pub async fn build_catalog(
         &self,
         connection_id: &str,

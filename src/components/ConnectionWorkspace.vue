@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands.
+// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots.
 // The header carries the connection color so production is unmistakable.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Select, { type SelectFilterEvent } from 'primevue/select'
 import { useToast } from 'primevue/usetoast'
@@ -20,10 +20,18 @@ import PubSubPanel from './PubSubPanel.vue'
 import LogPanel from './LogPanel.vue'
 import TopologyPanel from './TopologyPanel.vue'
 import CommandsPanel from './CommandsPanel.vue'
+import SnapshotsPanel from './SnapshotsPanel.vue'
+import CaptureDialog from './CaptureDialog.vue'
+import RestoreDialog from './RestoreDialog.vue'
+import ExportDialog from './ExportDialog.vue'
+import ImportDialog from './ImportDialog.vue'
 import { useCatalogs } from '@/stores/catalog'
+import { useSnapshots } from '@/stores/snapshots'
+import type { SnapshotSummary } from '@/lib/bindings/SnapshotSummary'
 
 const props = defineProps<{ tab: OpenTab; visible: boolean }>()
 const toast = useToast()
+const snap = useSnapshots()
 
 const views: { id: WorkspaceView; label: string; icon: string }[] = [
   { id: 'keys', label: 'Keys', icon: 'pi pi-key' },
@@ -33,6 +41,7 @@ const views: { id: WorkspaceView; label: string; icon: string }[] = [
     { id: 'log', label: 'Log', icon: 'pi pi-list' },
   { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap' },
   { id: 'commands', label: 'Commands', icon: 'pi pi-book' },
+  { id: 'snapshots', label: 'Snapshots', icon: 'pi pi-history' },
 ]
 // Panels are created on first visit and then kept alive.
 const visited = ref(new Set<WorkspaceView>(['keys']))
@@ -41,7 +50,7 @@ function show(v: WorkspaceView) {
   visited.value = new Set(visited.value).add(v)
 }
 
-// ⌘1–⌘6 (Ctrl on Windows/Linux) switch views and ⌘⇧D opens the db selector, in the visible workspace only.
+// ⌘1–⌘8 (Ctrl on Windows/Linux) switch views, ⌘⇧D opens the db selector and ⌘⇧S takes a snapshot, in the visible workspace only.
 const isMac = navigator.userAgent.includes('Mac')
 function onKey(e: KeyboardEvent) {
   if (!props.visible || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return
@@ -49,6 +58,10 @@ function onKey(e: KeyboardEvent) {
     if (e.key.toLowerCase() === 'd' && !isCluster.value) {
       e.preventDefault()
       dbSelect.value?.show(true)
+    } else if (e.key.toLowerCase() === 's' && !document.querySelector('.p-dialog-mask')) {
+      e.preventDefault()
+      const cur = props.tab.view === 'keys' ? list.value?.currentScope() : null
+      snap.openCapture({ tabId: props.tab.tabId, ...(cur ?? { scope: { kind: 'db' } }) })
     }
     return
   }
@@ -60,7 +73,7 @@ function onKey(e: KeyboardEvent) {
 }
 onMounted(() => window.addEventListener('keydown', onKey))
 // Load the command catalog in the background: console help, and the read-only
-// gate can then admit commands the server flags read-only (D25).
+// gate can then admit commands the server flags read-only.
 onMounted(() => useCatalogs().load(props.tab.session.connection_id))
 function openCommand(name: string) {
   props.tab.commandFocus = name
@@ -189,6 +202,63 @@ function onDbChange() {
   selected.value = null
   creating.value = false
 }
+
+// Snapshot dialogs, mounted once per workspace and opened through the store.
+const mine = (r: { tabId: string } | null) => !!r && r.tabId === props.tab.tabId
+// Views switched from outside (Open snapshot, Compare now) are mounted on first visit too.
+watch(
+  () => props.tab.view,
+  (v) => {
+    if (!visited.value.has(v)) visited.value = new Set(visited.value).add(v)
+  },
+)
+function onCaptureClose(id: string | null) {
+  snap.capture = null
+  if (id) snap.bump()
+}
+function onCaptureOpen(id: string) {
+  snap.capture = null
+  snap.bump()
+  visited.value = new Set(visited.value).add('snapshots')
+  snap.select(props.tab.tabId, id)
+}
+function onRestoreClose() {
+  snap.restore = null
+  loadKeyspace()
+  if (props.tab.view === 'keys') list.value?.restart()
+}
+const exportSummary = ref<SnapshotSummary | null>(null)
+watch(
+  () => snap.exportReq,
+  async (r) => {
+    exportSummary.value = null
+    if (!mine(r)) return
+    try {
+      exportSummary.value = (await ipc.snapshotOpen(r!.snapshotId)).summary
+    } catch (e) {
+      snap.exportReq = null
+      toast.add({ severity: 'error', summary: 'Export not available', detail: (e as { message?: string }).message, life: 6000 })
+    }
+  },
+)
+function onExportClose() {
+  snap.exportReq = null
+  exportSummary.value = null
+}
+function onImportOpen(id: string, all: boolean) {
+  snap.importReq = null
+  snap.bump()
+  snap.select(props.tab.tabId, id, all)
+}
+async function importAgain() {
+  snap.importReq = null
+  const start = await ipc.snapshotImport().catch(() => null)
+  if (start) snap.importReq = { tabId: props.tab.tabId, start }
+}
+function onImportClose() {
+  snap.importReq = null
+  snap.bump()
+}
 </script>
 
 <template>
@@ -210,6 +280,7 @@ function onDbChange() {
           role="tab"
           :title="`${v.label} (${isMac ? '⌘' : 'Ctrl+'}${i + 1})`"
           :aria-selected="tab.view === v.id"
+          :data-kh-tab="v.id"
           class="flex items-center gap-1.5 rounded px-2.5 py-0.5 text-[11.5px]"
           :class="tab.view === v.id ? 'bg-[var(--kh-panel)] font-semibold shadow-sm' : 'kh-muted hover:text-[var(--kh-text)]'"
           @click="show(v.id)"
@@ -293,7 +364,7 @@ function onDbChange() {
         <SplitPane :initial="340" :min="220" storage-key="keys">
           <template #first>
             <div class="h-full border-r kh-border" style="background: var(--kh-sidebar)">
-              <KeyList ref="list" :tab="tab" :selected="selected?.key.b64 ?? null" @select="onSelect" @add="creating = true; selected = null" @delete="onDeleteRequest" />
+              <KeyList ref="list" :tab="tab" :selected="selected?.key.b64 ?? null" @select="onSelect" @add="creating = true; selected = null" @delete="onDeleteRequest" @bulk-done="loadKeyspace" />
             </div>
           </template>
           <template #second>
@@ -309,6 +380,11 @@ function onDbChange() {
             <div v-if="visited.has('log')" v-show="tab.view === 'log'" class="h-full"><LogPanel :tab="tab" :active="visible && tab.view === 'log'" /></div>
       <div v-if="visited.has('topology')" v-show="tab.view === 'topology'" class="h-full"><TopologyPanel :tab="tab" :active="visible && tab.view === 'topology'" /></div>
       <div v-if="visited.has('commands')" v-show="tab.view === 'commands'" class="h-full"><CommandsPanel :tab="tab" /></div>
+      <div v-if="visited.has('snapshots')" v-show="tab.view === 'snapshots'" class="h-full"><SnapshotsPanel :tab="tab" :active="visible && tab.view === 'snapshots'" /></div>
     </div>
+    <CaptureDialog v-if="snap.capture && mine(snap.capture)" :tab="tab" :scope="snap.capture.scope" :source-label="snap.capture.sourceLabel" :key-text="snap.capture.keyText" @close="onCaptureClose" @open="onCaptureOpen" />
+    <RestoreDialog v-if="snap.restore && mine(snap.restore)" :key="snap.restore.snapshotId + snap.restore.mode" :tab="tab" :snapshot-id="snap.restore.snapshotId" :mode="snap.restore.mode" :only="snap.restore.only ?? null" :only-count="snap.restore.onlyCount" @close="onRestoreClose" />
+    <ExportDialog v-if="snap.exportReq && mine(snap.exportReq) && exportSummary" :snapshot="exportSummary" :format="snap.exportReq.format" @close="onExportClose" />
+    <ImportDialog v-if="snap.importReq && mine(snap.importReq)" :key="snap.importReq.start.request_id" :pending="snap.importReq.start" @close="onImportClose" @open="onImportOpen" @again="importAgain" />
   </div>
 </template>
