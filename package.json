@@ -10,7 +10,7 @@
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "tauri": "tauri",
-    "bindings": "cargo test -p kh-engine -p kh-storage -p keyharbor export_bindings -- --nocapture"
+    "bindings": "cargo test --workspace export_bindings -- --nocapture"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

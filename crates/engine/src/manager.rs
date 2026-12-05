@@ -118,6 +118,9 @@ pub struct PipelineResponse {
     pub duration_ms: f64,
 }
 
+/// A connection with the master it goes to (Sentinel; `None` elsewhere).
+pub(crate) type AddressedConn = (MultiplexedConnection, Option<(String, u16)>);
+
 /// A write refused before sending (`NotConnected`: reported as not attempted).
 pub(crate) fn sentinel_refusal(code: &str, message: String) -> EngineError {
     EngineError {
@@ -142,7 +145,7 @@ pub(crate) struct Session {
     tunnel: Option<crate::ssh::SshTunnel>,
     backend: Backend,
     /// Per database, with the master it is connected to (Sentinel).
-    shared: Mutex<HashMap<u32, (MultiplexedConnection, Option<(String, u16)>)>>,
+    shared: Mutex<HashMap<u32, AddressedConn>>,
     sentinels: crate::topology::SentinelPool,
     permits: Arc<Semaphore>,
     state: Mutex<ConnState>,
@@ -247,7 +250,7 @@ impl Session {
     }
 
     /// A new connection, with the master it goes to (Sentinel).
-    async fn open(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
+    async fn open(&self, db: u32) -> EngineResult<AddressedConn> {
         // Sentinel: verify the resolved node really is the master; re-resolve once if not.
         for attempt in 0..2 {
             let (mut con, addr) = self.open_once(db).await?;
@@ -270,7 +273,7 @@ impl Session {
         unreachable!()
     }
 
-    async fn open_once(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
+    async fn open_once(&self, db: u32) -> EngineResult<AddressedConn> {
         let profile = self.data_profile().await?;
         let addr = match &profile.endpoint {
             crate::profile::Endpoint::Tcp { host, port } => Some((host.clone(), *port)),
@@ -295,7 +298,7 @@ impl Session {
         Ok(self.shared_conn_addr(db).await?.0)
     }
 
-    async fn shared_conn_addr(&self, db: u32) -> EngineResult<(MultiplexedConnection, Option<(String, u16)>)> {
+    async fn shared_conn_addr(&self, db: u32) -> EngineResult<AddressedConn> {
         if let Some(c) = self.shared.lock().unwrap().get(&db) {
             return Ok(c.clone());
         }

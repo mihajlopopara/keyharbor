@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use redis::aio::MultiplexedConnection;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
@@ -36,7 +35,7 @@ pub(crate) struct ConsoleSession {
     connection_id: String,
     node: Option<String>,
     /// With the master it is connected to (Sentinel).
-    conn: tokio::sync::Mutex<Option<(MultiplexedConnection, Option<(String, u16)>)>>,
+    conn: tokio::sync::Mutex<Option<crate::manager::AddressedConn>>,
     db: AtomicU32,
     in_multi: AtomicBool,
 }

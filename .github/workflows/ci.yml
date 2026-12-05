@@ -31,9 +31,9 @@ jobs:
           scripts/dev.sh bash -c '
             set -e
             cargo fmt --all --check
-            cargo clippy -p kh-engine -p kh-storage --all-targets -- -D warnings
-            cargo test -p kh-engine -p kh-storage
-            cargo test -p kh-engine -p kh-storage export_bindings
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+            cargo test --workspace export_bindings
             git -c safe.directory=/work diff --exit-code -- src/lib/bindings
           '
 
