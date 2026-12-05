@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
+use crate::activity::RecordCommands;
 use crate::catalog::{Classification, Risk, SessionKind};
 use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
@@ -345,14 +346,9 @@ impl Session {
     }
 }
 
-struct OpHandle {
-    connection_id: String,
-    token: CancellationToken,
-}
-
 pub struct Engine {
     sessions: RwLock<HashMap<String, Arc<Session>>>,
-    ops: Mutex<HashMap<String, OpHandle>>,
+    ops: kh_app::ops::OpRegistry,
     pub limits: Limits,
     pub activity: crate::activity::ActivityLog,
     pub(crate) consoles: crate::console::Consoles,
@@ -368,24 +364,14 @@ impl Default for Engine {
     }
 }
 
-/// Removes the op from the registry however the request ends.
-pub(crate) struct OpGuard<'a> {
-    engine: &'a Engine,
-    id: String,
-}
-
-impl Drop for OpGuard<'_> {
-    fn drop(&mut self) {
-        self.engine.ops.lock().unwrap().remove(&self.id);
-    }
-}
+pub(crate) use kh_app::ops::OpGuard;
 
 impl Engine {
     pub fn new() -> Self {
         install_crypto_provider();
         Engine {
             sessions: RwLock::new(HashMap::new()),
-            ops: Mutex::new(HashMap::new()),
+            ops: Default::default(),
             limits: Limits::default(),
             activity: Default::default(),
             consoles: Default::default(),
@@ -609,11 +595,7 @@ impl Engine {
         self.pubsubs_close_for(connection_id);
         self.bulk_close_for(connection_id);
         self.snapshots_close_for(connection_id);
-        for op in self.ops.lock().unwrap().values() {
-            if op.connection_id == connection_id {
-                op.token.cancel();
-            }
-        }
+        self.ops.cancel_connection(connection_id);
         true
     }
 
@@ -621,15 +603,7 @@ impl Engine {
     /// (`request_id#0`, `#1`, …). Cancelling does NOT prove the server didn't
     /// execute it.
     pub fn cancel(&self, request_id: &str) -> bool {
-        let prefix = format!("{request_id}#");
-        let mut hit = false;
-        for (id, op) in self.ops.lock().unwrap().iter() {
-            if id == request_id || id.starts_with(&prefix) {
-                op.token.cancel();
-                hit = true;
-            }
-        }
-        hit
+        self.ops.cancel(request_id)
     }
 
     pub async fn exec(&self, req: ExecRequest) -> EngineResult<ExecResponse> {
@@ -664,24 +638,7 @@ impl Engine {
     }
 
     fn register(&self, request_id: &str, connection_id: &str, token: CancellationToken) -> EngineResult<OpGuard<'_>> {
-        let mut ops = self.ops.lock().unwrap();
-        if ops.contains_key(request_id) {
-            return Err(EngineError::new(
-                ErrorKind::InvalidInput,
-                format!("duplicate request id '{request_id}'"),
-            ));
-        }
-        ops.insert(
-            request_id.to_string(),
-            OpHandle {
-                connection_id: connection_id.to_string(),
-                token,
-            },
-        );
-        Ok(OpGuard {
-            engine: self,
-            id: request_id.to_string(),
-        })
+        self.ops.register(request_id, connection_id, token)
     }
 
     /// Executes one command and records it in the activity log.

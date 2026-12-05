@@ -2531,6 +2531,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-app"
+version = "0.4.1"
+dependencies = [
+ "kh-domain",
+ "serde",
+ "tokio-util",
+ "ts-rs",
+]
+
+[[package]]
 name = "kh-domain"
 version = "0.4.1"
 dependencies = [
@@ -2552,6 +2562,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "hex",
+ "kh-app",
  "kh-domain",
  "redis",
  "russh",

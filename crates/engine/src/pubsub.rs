@@ -18,6 +18,7 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 use ts_rs::TS;
 
+use crate::activity::RecordCommands;
 use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::Engine;

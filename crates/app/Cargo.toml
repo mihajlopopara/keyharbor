@@ -1,0 +1,12 @@
+[package]
+name = "kh-app"
+description = "KeyHarbor application layer: use cases, ports and store-neutral policies (operation registry, activity log)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+kh-domain = { path = "../domain" }
+serde = { version = "1.0.229", features = ["derive"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+ts-rs = { version = "12.0.1", features = ["serde-compat", "no-serde-warnings"] }

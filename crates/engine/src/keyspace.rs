@@ -11,6 +11,7 @@
 
 use redis::Value;
 
+use crate::activity::RecordCommands;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::Engine;
 use crate::slot::key_slot;

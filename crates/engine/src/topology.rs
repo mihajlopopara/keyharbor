@@ -29,6 +29,7 @@ use redis::{ConnectionAddr, IntoConnectionInfo, ProtocolVersion, Value};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use crate::activity::RecordCommands;
 use crate::catalog::{Classification, Risk, SessionKind};
 use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
