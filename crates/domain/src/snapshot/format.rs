@@ -321,7 +321,7 @@ fn reason_from(code: u8) -> SkipReason {
 
 /// Little-endian payload builder.
 #[derive(Default)]
-pub(crate) struct Enc(pub Vec<u8>);
+pub struct Enc(pub Vec<u8>);
 
 impl Enc {
     fn u8(&mut self, v: u8) {
@@ -382,13 +382,13 @@ impl Enc {
 }
 
 /// Bounded little-endian payload reader: every read checks what is left.
-pub(crate) struct Dec<'a> {
+pub struct Dec<'a> {
     b: &'a [u8],
     pos: usize,
 }
 
 impl<'a> Dec<'a> {
-    pub(crate) fn new(b: &'a [u8]) -> Self {
+    pub fn new(b: &'a [u8]) -> Self {
         Dec { b, pos: 0 }
     }
     fn left(&self) -> usize {
@@ -438,7 +438,7 @@ impl<'a> Dec<'a> {
 }
 
 /// TLV fields of a record; unknown tags are ignored (newer minor versions).
-pub(crate) struct Fields<'a>(Vec<(u16, &'a [u8])>);
+pub struct Fields<'a>(Vec<(u16, &'a [u8])>);
 
 impl<'a> Fields<'a> {
     fn parse(payload: &'a [u8]) -> FormatResult<Self> {
@@ -520,7 +520,7 @@ mod tag {
     pub const G_CONSUMERS: u16 = 6;
 }
 
-pub(crate) fn encode_header(h: &FileHeader) -> Vec<u8> {
+pub fn encode_header(h: &FileHeader) -> Vec<u8> {
     let mut e = Enc::default();
     e.field(tag::H_ID, h.snapshot_id.as_bytes());
     e.field(tag::H_JSON, &serde_json::to_vec(h).expect("header serializes"));
@@ -533,7 +533,7 @@ pub(crate) fn encode_header(h: &FileHeader) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_header(payload: &[u8]) -> FormatResult<FileHeader> {
+pub fn decode_header(payload: &[u8]) -> FormatResult<FileHeader> {
     let f = Fields::parse(payload)?;
     let json = f.get(tag::H_JSON).ok_or_else(|| damaged("header has no metadata"))?;
     let mut h: FileHeader =
@@ -546,19 +546,19 @@ pub(crate) fn decode_header(payload: &[u8]) -> FormatResult<FileHeader> {
     Ok(h)
 }
 
-pub(crate) fn encode_summary(s: &FileSummary) -> Vec<u8> {
+pub fn encode_summary(s: &FileSummary) -> Vec<u8> {
     let mut e = Enc::default();
     e.field(tag::S_JSON, &serde_json::to_vec(s).expect("summary serializes"));
     e.0
 }
 
-pub(crate) fn decode_summary(payload: &[u8]) -> FormatResult<FileSummary> {
+pub fn decode_summary(payload: &[u8]) -> FormatResult<FileSummary> {
     let f = Fields::parse(payload)?;
     let json = f.get(tag::S_JSON).ok_or_else(|| damaged("summary has no metadata"))?;
     serde_json::from_slice(json).map_err(|e| damaged(format!("summary is not valid: {e}")))
 }
 
-pub(crate) fn encode_key_head(k: &KeyHead) -> Vec<u8> {
+pub fn encode_key_head(k: &KeyHead) -> Vec<u8> {
     let mut e = Enc::default();
     e.field(tag::K_KEY, &k.key);
     e.field(tag::K_TYPE, k.key_type.as_bytes());
@@ -579,7 +579,7 @@ pub(crate) fn encode_key_head(k: &KeyHead) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_key_head(payload: &[u8]) -> FormatResult<KeyHead> {
+pub fn decode_key_head(payload: &[u8]) -> FormatResult<KeyHead> {
     let f = Fields::parse(payload)?;
     Ok(KeyHead {
         key: f
@@ -596,7 +596,7 @@ pub(crate) fn decode_key_head(payload: &[u8]) -> FormatResult<KeyHead> {
     })
 }
 
-pub(crate) fn encode_key_end(k: &KeyEnd) -> Vec<u8> {
+pub fn encode_key_end(k: &KeyEnd) -> Vec<u8> {
     let mut e = Enc::default();
     e.field_u64(tag::E_ELEMENTS, k.elements);
     e.field_u64(tag::E_BYTES, k.value_bytes);
@@ -604,7 +604,7 @@ pub(crate) fn encode_key_end(k: &KeyEnd) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_key_end(payload: &[u8]) -> FormatResult<KeyEnd> {
+pub fn decode_key_end(payload: &[u8]) -> FormatResult<KeyEnd> {
     let f = Fields::parse(payload)?;
     Ok(KeyEnd {
         elements: f.u64(tag::E_ELEMENTS)?.unwrap_or(0),
@@ -613,7 +613,7 @@ pub(crate) fn decode_key_end(payload: &[u8]) -> FormatResult<KeyEnd> {
     })
 }
 
-pub(crate) fn encode_stream_meta(m: &StreamMeta) -> Vec<u8> {
+pub fn encode_stream_meta(m: &StreamMeta) -> Vec<u8> {
     let mut e = Enc::default();
     e.field_u64(tag::M_LENGTH, m.length);
     e.field_u64(tag::M_LAST_MS, m.last_id.ms);
@@ -640,7 +640,7 @@ pub(crate) fn encode_stream_meta(m: &StreamMeta) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_stream_meta(payload: &[u8]) -> FormatResult<StreamMeta> {
+pub fn decode_stream_meta(payload: &[u8]) -> FormatResult<StreamMeta> {
     let f = Fields::parse_max(payload, MAX_STREAM_GROUPS + MAX_RECORD_FIELDS)?;
     if f.all(tag::M_GROUP).count() > MAX_STREAM_GROUPS {
         return Err(damaged(format!(
@@ -845,7 +845,7 @@ impl ElementRef<'_> {
     }
 }
 
-pub(crate) fn encode_index(entries: &[IndexEntry]) -> Vec<u8> {
+pub fn encode_index(entries: &[IndexEntry]) -> Vec<u8> {
     let mut e = Enc::default();
     e.u64(entries.len() as u64);
     for x in entries {
@@ -865,7 +865,7 @@ pub(crate) fn encode_index(entries: &[IndexEntry]) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_index(payload: &[u8], out: &mut Vec<IndexEntry>) -> FormatResult<()> {
+pub fn decode_index(payload: &[u8], out: &mut Vec<IndexEntry>) -> FormatResult<()> {
     let mut d = Dec::new(payload);
     let n = d.count(81)?; // smallest entry
     for _ in 0..n {
@@ -899,7 +899,7 @@ pub(crate) fn decode_index(payload: &[u8], out: &mut Vec<IndexEntry>) -> FormatR
     Ok(())
 }
 
-pub(crate) fn encode_skipped(entries: &[SkippedEntry]) -> Vec<u8> {
+pub fn encode_skipped(entries: &[SkippedEntry]) -> Vec<u8> {
     let mut e = Enc::default();
     e.u64(entries.len() as u64);
     for x in entries {
@@ -913,7 +913,7 @@ pub(crate) fn encode_skipped(entries: &[SkippedEntry]) -> Vec<u8> {
     e.0
 }
 
-pub(crate) fn decode_skipped(payload: &[u8], out: &mut Vec<SkippedEntry>) -> FormatResult<()> {
+pub fn decode_skipped(payload: &[u8], out: &mut Vec<SkippedEntry>) -> FormatResult<()> {
     let mut d = Dec::new(payload);
     let n = d.count(33)?; // smallest entry
     for _ in 0..n {
@@ -1790,11 +1790,11 @@ fn walk<R: Read>(hr: &mut Hashing<R>, end: u64, progress: &mut impl FnMut(u64) -
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
     use crate::snapshot::types::{Completeness, SnapshotKind};
 
-    pub(crate) fn sample_header() -> FileHeader {
+    pub fn sample_header() -> FileHeader {
         FileHeader {
             snapshot_id: "00000000-0000-4000-8000-000000000001".into(),
             writer: "KeyHarbor test".into(),
@@ -1808,7 +1808,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn sample_file() -> Vec<u8> {
+    pub fn sample_file() -> Vec<u8> {
         let mut w = SnapWriter::new(io::Cursor::new(vec![]), &sample_header()).unwrap();
         w.begin_key(KeyHead {
             key: vec![0x00, 0xff, b'\r', b'\n'],
@@ -2014,7 +2014,7 @@ pub(crate) mod tests {
     }
 
     /// Rewrites a file's tail so its SHA-256 matches again (simulates a crafted file).
-    pub(crate) fn reseal(bytes: &mut [u8]) {
+    pub fn reseal(bytes: &mut [u8]) {
         let n = bytes.len();
         let toff = u64::from_le_bytes(bytes[n - 16..n - 8].try_into().unwrap()) as usize;
         let sha_at = n - TAIL_LEN as usize - 32;

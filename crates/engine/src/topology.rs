@@ -77,7 +77,7 @@ fn split_addr(a: &str) -> EngineResult<(String, u16)> {
 }
 
 fn redis_err(e: &redis::RedisError, mutating: bool) -> EngineError {
-    EngineError::from_redis(e, mutating)
+    crate::error::from_redis(e, mutating)
 }
 
 // ------------------------------------------------------------------ cluster
@@ -347,7 +347,7 @@ impl Engine {
         Ok(values
             .into_iter()
             .map(|v| match v {
-                Value::ServerError(e) => Err(EngineError::from_server(e.code(), e.details().unwrap_or_default())),
+                Value::ServerError(e) => Err(crate::error::from_server(e.code(), e.details().unwrap_or_default())),
                 other => Ok(other),
             })
             .collect())

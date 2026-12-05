@@ -143,7 +143,7 @@ pub fn build_client(
 
     let info = addr
         .into_connection_info()
-        .map_err(|e| EngineError::from_redis(&e, false))?
+        .map_err(|e| crate::error::from_redis(&e, false))?
         .set_redis_settings(redis_info)
         .set_tcp_settings(tcp);
 
@@ -175,7 +175,7 @@ pub fn build_client(
         redis::Client::open(info)
     }
     .map_err(|e| {
-        let mut err = EngineError::from_redis(&e, false);
+        let mut err = crate::error::from_redis(&e, false);
         if p.tls.enabled {
             err.kind = ErrorKind::Tls;
         }
@@ -359,7 +359,7 @@ pub async fn diagnose(p: &ConnectionProfile, secrets: &Secrets, known: &crate::s
     {
         Ok(c) => c,
         Err(e) => {
-            let mut err = EngineError::from_redis(&e, false);
+            let mut err = crate::error::from_redis(&e, false);
             if p.tls.enabled && matches!(err.kind, ErrorKind::Network | ErrorKind::Server | ErrorKind::Protocol) {
                 err.kind = ErrorKind::Tls;
             }
@@ -408,7 +408,7 @@ pub async fn diagnose(p: &ConnectionProfile, secrets: &Secrets, known: &crate::s
             error: None,
         }),
         Err(e) => {
-            let err = EngineError::from_redis(&e, false);
+            let err = crate::error::from_redis(&e, false);
             out.push(DiagResult {
                 step: DiagStep::Ping,
                 ok: false,

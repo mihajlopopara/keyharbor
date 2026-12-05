@@ -1706,7 +1706,7 @@ async fn a_stream_with_too_many_groups_is_skipped_and_reported() {
 /// dropped imports leave nothing behind, and stale copies are swept.
 #[tokio::test]
 async fn import_checks_its_own_copy_and_cleans_up() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/snapshot-v1.0.khsnap");
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("../domain/tests/data/snapshot-v1.0.khsnap");
     let good = std::fs::read(&golden).unwrap();
     let (src_dir, lib) = (tmpdir(), tmpdir());
     let src = src_dir.join("picked.khsnap");

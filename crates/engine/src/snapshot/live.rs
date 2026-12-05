@@ -1267,7 +1267,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.khsnap");
         let f = std::fs::File::create(&path).unwrap();
-        let mut w = SnapWriter::new(f, &super::super::format::tests::sample_header()).unwrap();
+        let header = crate::snapshot::FileHeader {
+            snapshot_id: "00000000-0000-4000-8000-000000000001".into(),
+            writer: "KeyHarbor test".into(),
+            name: "capped".into(),
+            ..Default::default()
+        };
+        let mut w = SnapWriter::new(f, &header).unwrap();
         w.begin_key(KeyHead {
             key: b"l".to_vec(),
             key_type: "list".into(),

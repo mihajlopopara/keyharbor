@@ -6,6 +6,7 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
+kh-domain = { path = "../domain" }
 base64 = "0.23.1"
 fs4 = "1.1.0"
 futures-util = "0.3.34"

@@ -19,10 +19,10 @@
 pub mod capture;
 pub mod compare;
 pub mod export;
-pub mod format;
+pub use kh_domain::snapshot::format;
 pub(crate) mod live;
 pub mod restore;
-pub mod types;
+pub use kh_domain::snapshot::types;
 pub mod undo;
 pub mod view;
 

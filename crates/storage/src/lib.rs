@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
-use kh_engine::profile::ConnectionProfile;
-use kh_engine::snapshot::{AutoSnapshotSettings, SnapshotKind, SnapshotSummary, SnapshotUsage};
+use kh_domain::profile::ConnectionProfile;
+use kh_domain::snapshot::{AutoSnapshotSettings, SnapshotKind, SnapshotSummary, SnapshotUsage};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

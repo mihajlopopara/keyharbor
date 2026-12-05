@@ -7,18 +7,17 @@ pub mod catalog;
 pub mod commands;
 pub mod conn;
 pub mod console;
-pub mod encoding;
 pub mod error;
 pub mod keyspace;
 pub mod manager;
-pub mod parser;
-pub mod profile;
 pub mod pubsub;
 pub mod slot;
 pub mod snapshot;
 pub mod ssh;
 pub mod topology;
 pub mod value;
+
+pub use kh_domain::{encoding, parser, profile};
 
 pub use error::{EngineError, EngineResult, ErrorKind};
 pub use manager::Engine;

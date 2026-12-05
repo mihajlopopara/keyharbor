@@ -283,7 +283,7 @@ impl Session {
         let fut = built.client.get_multiplexed_async_connection_with_config(&built.config);
         tokio::select! {
             r = fut => r.map(|c| (c, addr)).map_err(|e| {
-                let mut err = EngineError::from_redis(&e, false);
+                let mut err = crate::error::from_redis(&e, false);
                 if self.profile.tls.enabled && matches!(err.kind, ErrorKind::Server | ErrorKind::Protocol) {
                     err.kind = ErrorKind::Tls;
                 }
@@ -882,7 +882,7 @@ impl Engine {
                 })
             }
             Err(e) => {
-                let err = EngineError::from_redis(&e, mutating);
+                let err = crate::error::from_redis(&e, mutating);
                 if matches!(
                     err.kind,
                     ErrorKind::Network | ErrorKind::OutcomeUnknown | ErrorKind::Timeout
@@ -1091,7 +1091,7 @@ impl Engine {
                     .into_iter()
                     .map(|v| match v {
                         redis::Value::ServerError(e) => {
-                            Err(EngineError::from_server(e.code(), e.details().unwrap_or_default()))
+                            Err(crate::error::from_server(e.code(), e.details().unwrap_or_default()))
                         }
                         other => Ok(other),
                     })
@@ -1105,7 +1105,7 @@ impl Engine {
                 Ok((items, duration_ms))
             }
             Err(e) => {
-                let err = EngineError::from_redis(&e, mutating);
+                let err = crate::error::from_redis(&e, mutating);
                 if matches!(
                     err.kind,
                     ErrorKind::Network | ErrorKind::OutcomeUnknown | ErrorKind::Timeout
@@ -1231,7 +1231,7 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
         }
         Err(e) => s.warnings.push(format!(
             "INFO server unavailable: {}",
-            EngineError::from_redis(&e, false).message
+            crate::error::from_redis(&e, false).message
         )),
     }
     match redis::cmd("INFO").arg("modules").query_async::<redis::Value>(con).await {
@@ -1251,7 +1251,7 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
         Ok(_) => {}
         Err(e) => s.warnings.push(format!(
             "INFO replication unavailable: {}",
-            EngineError::from_redis(&e, false).message
+            crate::error::from_redis(&e, false).message
         )),
     }
     match redis::cmd("CONFIG")
@@ -1270,7 +1270,7 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
         }
         Err(e) => s.warnings.push(format!(
             "database count unknown (CONFIG GET refused: {})",
-            EngineError::from_redis(&e, false).message
+            crate::error::from_redis(&e, false).message
         )),
     }
     s

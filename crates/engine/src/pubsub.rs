@@ -206,7 +206,7 @@ impl PubSubSession {
             .client
             .get_multiplexed_async_connection_with_config(&config)
             .await
-            .map_err(|e| EngineError::from_redis(&e, false))?;
+            .map_err(|e| crate::error::from_redis(&e, false))?;
         self.connected.store(true, Ordering::SeqCst);
         Ok(con)
     }
@@ -217,12 +217,12 @@ impl PubSubSession {
         if !chans.is_empty() {
             con.subscribe(&chans)
                 .await
-                .map_err(|e| EngineError::from_redis(&e, false))?;
+                .map_err(|e| crate::error::from_redis(&e, false))?;
         }
         if !pats.is_empty() {
             con.psubscribe(&pats)
                 .await
-                .map_err(|e| EngineError::from_redis(&e, false))?;
+                .map_err(|e| crate::error::from_redis(&e, false))?;
         }
         Ok(())
     }
@@ -355,7 +355,7 @@ impl Engine {
             c.extend(patterns.iter().cloned());
             logged.push(c);
         }
-        let err = r.as_ref().err().map(|e| EngineError::from_redis(e, false));
+        let err = r.as_ref().err().map(|e| crate::error::from_redis(e, false));
         self.activity.record(
             &s.connection_id,
             s.db,

@@ -2531,6 +2531,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-domain"
+version = "0.4.1"
+dependencies = [
+ "base64 0.23.1",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "ts-rs",
+ "uuid",
+]
+
+[[package]]
 name = "kh-engine"
 version = "0.4.1"
 dependencies = [
@@ -2538,6 +2552,7 @@ dependencies = [
  "fs4",
  "futures-util",
  "hex",
+ "kh-domain",
  "redis",
  "russh",
  "rustls",
@@ -2558,7 +2573,7 @@ name = "kh-storage"
 version = "0.4.1"
 dependencies = [
  "keyring",
- "kh-engine",
+ "kh-domain",
  "rusqlite",
  "serde",
  "serde_json",

@@ -1,119 +1,54 @@
-//! Structured errors for UI and diagnostics. Every failure is classified so the
-//! UI can tell "unsupported by this server" from "forbidden by ACL", network
-//! failures, and our own bugs.
+//! Redis-specific error mapping onto the store-neutral `EngineError`.
 
-use serde::Serialize;
-use ts_rs::TS;
+pub use kh_domain::error::*;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum ErrorKind {
-    /// Hostname resolution failed.
-    Dns,
-    /// TCP connect / socket failure.
-    Network,
-    Tls,
-    Ssh,
-    /// AUTH/HELLO rejected (WRONGPASS, NOAUTH...).
-    Auth,
-    /// ACL denies the command or key (NOPERM).
-    Permission,
-    /// Server does not know the command/subcommand (or RESP3 unsupported).
-    Unsupported,
-    WrongType,
-    CrossSlot,
-    Moved,
-    Ask,
-    /// Write sent to a read-only replica.
-    ReadOnlyReplica,
-    Oom,
-    /// Server busy running a script/function.
-    Busy,
-    Loading,
-    Timeout,
-    Cancelled,
-    /// The request may or may not have been executed by the server.
-    OutcomeUnknown,
-    /// Blocked locally by KeyHarbor's read-only mode.
-    ReadOnlyMode,
-    /// Command needs an isolated session kind this path does not provide.
-    SessionRequired,
-    InvalidInput,
-    NotConnected,
-    /// Any other error reported by the Redis server.
-    Server,
-    Protocol,
-    /// Bug or unexpected state in KeyHarbor itself.
-    Internal,
+/// An error reply from the server, classified by its code.
+pub fn from_server(code: &str, detail: &str) -> EngineError {
+    EngineError {
+        kind: classify_code(code, detail),
+        code: Some(code.to_string()),
+        message: detail.to_string(),
+    }
 }
 
-#[derive(Debug, Clone, Serialize, TS, thiserror::Error)]
-#[error("{kind:?}: {message}")]
-#[ts(export)]
-pub struct EngineError {
-    pub kind: ErrorKind,
-    /// Redis error code (e.g. `NOPERM`, `WRONGTYPE`) when the server produced one.
-    pub code: Option<String>,
-    pub message: String,
-}
-
-impl EngineError {
-    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        EngineError {
-            kind,
-            code: None,
-            message: message.into(),
-        }
+/// Map a redis-rs error. `mutating` tells whether a lost reply leaves the
+/// outcome unknown (true for anything not verified as read-only).
+pub fn from_redis(e: &redis::RedisError, mutating: bool) -> EngineError {
+    if let Some(code) = e.code() {
+        return from_server(code, e.detail().unwrap_or_default());
     }
-
-    pub fn from_server(code: &str, detail: &str) -> Self {
-        EngineError {
-            kind: classify_code(code, detail),
-            code: Some(code.to_string()),
-            message: detail.to_string(),
-        }
-    }
-
-    /// Map a redis-rs error. `mutating` tells whether a lost reply leaves the
-    /// outcome unknown (true for anything not verified as read-only).
-    pub fn from_redis(e: &redis::RedisError, mutating: bool) -> Self {
-        if let Some(code) = e.code() {
-            return EngineError::from_server(code, e.detail().unwrap_or_default());
-        }
-        let msg = e.to_string();
-        let lower = msg.to_ascii_lowercase();
-        let tls_like = ["certificate", "tls", "handshake", "peer sent", "alert", "unknownissuer"]
-            .iter()
-            .any(|w| lower.contains(w));
-        let kind = match e.kind() {
-            redis::ErrorKind::AuthenticationFailed => ErrorKind::Auth,
-            redis::ErrorKind::RESP3NotSupported => ErrorKind::Unsupported,
-            redis::ErrorKind::InvalidClientConfig => ErrorKind::InvalidInput,
-            redis::ErrorKind::Parse | redis::ErrorKind::UnexpectedReturnType => ErrorKind::Protocol,
-            _ if tls_like => ErrorKind::Tls,
-            _ if e.is_timeout() => {
-                if mutating {
-                    ErrorKind::OutcomeUnknown
-                } else {
-                    ErrorKind::Timeout
-                }
+    let msg = e.to_string();
+    let lower = msg.to_ascii_lowercase();
+    let tls_like = ["certificate", "tls", "handshake", "peer sent", "alert", "unknownissuer"]
+        .iter()
+        .any(|w| lower.contains(w));
+    let kind = match e.kind() {
+        redis::ErrorKind::AuthenticationFailed => ErrorKind::Auth,
+        redis::ErrorKind::RESP3NotSupported => ErrorKind::Unsupported,
+        redis::ErrorKind::InvalidClientConfig => ErrorKind::InvalidInput,
+        redis::ErrorKind::Parse | redis::ErrorKind::UnexpectedReturnType => ErrorKind::Protocol,
+        _ if tls_like => ErrorKind::Tls,
+        _ if e.is_timeout() => {
+            if mutating {
+                ErrorKind::OutcomeUnknown
+            } else {
+                ErrorKind::Timeout
             }
-            _ if e.is_connection_refusal() => ErrorKind::Network,
-            _ if e.is_connection_dropped() || e.is_io_error() => {
-                if mutating {
-                    ErrorKind::OutcomeUnknown
-                } else {
-                    ErrorKind::Network
-                }
-            }
-            _ => ErrorKind::Server,
-        };
-        EngineError {
-            kind,
-            code: None,
-            message: msg,
         }
+        _ if e.is_connection_refusal() => ErrorKind::Network,
+        _ if e.is_connection_dropped() || e.is_io_error() => {
+            if mutating {
+                ErrorKind::OutcomeUnknown
+            } else {
+                ErrorKind::Network
+            }
+        }
+        _ => ErrorKind::Server,
+    };
+    EngineError {
+        kind,
+        code: None,
+        message: msg,
     }
 }
 
@@ -136,8 +71,6 @@ pub fn classify_code(code: &str, detail: &str) -> ErrorKind {
         _ => ErrorKind::Server,
     }
 }
-
-pub type EngineResult<T> = Result<T, EngineError>;
 
 #[cfg(test)]
 mod tests {

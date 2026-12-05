@@ -263,7 +263,7 @@ impl Engine {
                     }
                     *guard = Some((c, master));
                 }
-                Err(e) => return (Err(EngineError::from_redis(&e, false)), false),
+                Err(e) => return (Err(crate::error::from_redis(&e, false)), false),
             }
             // A fresh connection loses MULTI/WATCH state from a previous one.
             if console.in_multi.swap(false, Ordering::SeqCst) {
@@ -350,7 +350,7 @@ impl Engine {
                 )
             }
             Err(e) => {
-                let err = EngineError::from_redis(&e, mutating || in_multi);
+                let err = crate::error::from_redis(&e, mutating || in_multi);
                 if name == "EXEC" {
                     console.in_multi.store(false, Ordering::SeqCst); // EXECABORT also ends MULTI
                 }
