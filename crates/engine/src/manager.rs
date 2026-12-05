@@ -1024,7 +1024,7 @@ impl Engine {
     }
 }
 
-/// rustls needs one process-wide crypto provider; we pin `ring` (see DECISIONS.md).
+/// rustls needs one process-wide crypto provider; we pin `ring`.
 pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }

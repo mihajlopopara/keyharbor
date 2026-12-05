@@ -9,6 +9,11 @@
 /docker/tls/
 /.e2e-out/
 /.pnpm-store/
+# Internal planning docs, kept locally only
+/TASKS.md
+/COVERAGE.md
+/DECISIONS.md
+/docs/
 /dist-bundles/
 /src-tauri/icons/android/
 /src-tauri/icons/ios/

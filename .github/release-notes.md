@@ -36,4 +36,4 @@ Checksums: `SHA256SUMS-<platform>.txt`.
 > - **macOS:** open the app once, click *Done*, then *System Settings → Privacy & Security → Open Anyway*. (If an older build says the app is "damaged": `xattr -dr com.apple.quarantine /Applications/KeyHarbor.app && codesign --force --deep -s - /Applications/KeyHarbor.app`.)
 > - **Windows:** SmartScreen → *More info → Run anyway*.
 
-Status, known limitations and what each feature is verified by: see `TASKS.md` and `COVERAGE.md` in the repository.
+Found a bug or missing something? Open an issue: https://github.com/mihajlopopara/keyharbor/issues

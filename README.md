@@ -4,7 +4,7 @@
 
 Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works directly against Redis — no account, cloud service or internet needed.
 
-**Status:** early development, usable for day-to-day work on standalone Redis: key browser with editors for every core type, console with its own session (MULTI/WATCH/SELECT), Lua with a saved-script library, Pub/Sub, an activity log, TLS/mTLS and SSH tunnels. Redis Cluster and Sentinel are supported (routing, failover, topology view). Dashboard, admin screens and data transfer are not done yet. See [TASKS.md](TASKS.md) for exact per-item status and [COVERAGE.md](COVERAGE.md) for the feature matrix. Nothing is claimed as supported without a test or a stated reason.
+**Status:** early development, usable for day-to-day work on standalone Redis: key browser with editors for every core type, console with its own session (MULTI/WATCH/SELECT), Lua with a saved-script library, Pub/Sub, an activity log, TLS/mTLS and SSH tunnels. Redis Cluster and Sentinel are supported (routing, failover, topology view). Dashboard, admin screens and data transfer are not done yet. Bugs and feature requests: [Issues](https://github.com/mihajlopopara/keyharbor/issues).
 
 ### Using it
 - **Connections:** group them (type a group name or drag a connection onto a group), pick a color, and set the environment. Production gets a red banner and confirms every write. SSH: switch the form to *SSH*; the first connection shows the server's fingerprint for you to confirm.
@@ -26,7 +26,6 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 | `src-tauri` | Desktop shell: IPC commands, window ownership checks, capabilities/CSP. |
 | `src` | Vue 3 frontend. `src/lib/bindings` is generated from Rust (ts-rs) — do not edit. |
 | `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, an OpenSSH bastion, a 3+3 Cluster and a Sentinel setup (primary, replica, 3 sentinels). |
-| `DECISIONS.md` | Choices that affect compatibility, behavior or licensing. |
 
 ## Build and test (Docker — no local Rust needed)
 
