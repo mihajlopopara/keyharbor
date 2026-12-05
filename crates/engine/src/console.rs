@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use ts_rs::TS;
 
 use crate::activity::RecordCommands;
 use crate::catalog::{self, Risk, SessionKind};
@@ -18,19 +16,7 @@ use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::{Engine, ExecResponse};
 use crate::value::{approx_size, convert};
 
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct ConsoleInfo {
-    pub console_id: String,
-    /// Cluster: the node this console is pinned to (`None` = route by key).
-    pub node: Option<String>,
-    /// Database this console session currently uses (changes with SELECT).
-    pub db: u32,
-    /// Inside MULTI: commands are queued until EXEC/DISCARD.
-    pub in_multi: bool,
-    /// The session was re-created; MULTI/WATCH/SELECT state was lost.
-    pub reset: bool,
-}
+pub use kh_domain::raw::ConsoleInfo;
 
 pub(crate) struct ConsoleSession {
     connection_id: String,

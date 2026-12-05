@@ -5,8 +5,6 @@ use std::time::{Duration, Instant};
 
 use redis::io::tcp::TcpSettings;
 use redis::{AsyncConnectionConfig, ConnectionAddr, IntoConnectionInfo, ProtocolVersion, RedisConnectionInfo};
-use serde::Serialize;
-use ts_rs::TS;
 
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Endpoint, Resp, Secrets};
@@ -193,30 +191,7 @@ pub fn build_client(
     Ok(BuiltClient { client, config })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum DiagStep {
-    /// Sentinel lookup or Cluster topology discovery.
-    Topology,
-    /// SSH connect, host key, authentication and tunnel.
-    Ssh,
-    Dns,
-    Tcp,
-    /// TLS handshake + AUTH/HELLO + PING (redis-rs performs these together).
-    Handshake,
-    Ping,
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct DiagResult {
-    pub step: DiagStep,
-    pub ok: bool,
-    pub ms: f64,
-    pub detail: String,
-    pub error: Option<EngineError>,
-}
+pub use kh_domain::session::{DiagResult, DiagStep};
 
 fn elapsed_ms(t: Instant) -> f64 {
     t.elapsed().as_secs_f64() * 1000.0

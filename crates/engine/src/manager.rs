@@ -14,10 +14,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use redis::aio::MultiplexedConnection;
-use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
-use ts_rs::TS;
 
 use crate::activity::RecordCommands;
 use crate::catalog::{Classification, Risk, SessionKind};
@@ -25,99 +23,12 @@ use crate::conn::build_client;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Resp, Secrets, Topology};
 use crate::topology::{Backend, NodeTarget, PipelineRoute};
-use crate::value::{approx_size, convert, Arg, Limits, RValue};
+use crate::value::{approx_size, convert, Limits};
 
 pub const MAX_CONCURRENT_OPS_PER_CONNECTION: usize = 16;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum ConnState {
-    Connecting,
-    Connected,
-    Reconnecting,
-    Degraded,
-    Disconnected,
-}
-
-#[derive(Debug, Clone, Serialize, TS, Default)]
-#[ts(export)]
-pub struct ServerSummary {
-    /// `redis` or `valkey` etc., from INFO `server_name` when present.
-    pub server_name: Option<String>,
-    pub version: Option<String>,
-    /// `standalone`, `cluster` or `sentinel` from INFO.
-    pub mode: Option<String>,
-    pub role: Option<String>,
-    pub databases: Option<u32>,
-    pub resp3: bool,
-    /// Loaded modules as `name@version`, from INFO modules (empty when none or unknown).
-    pub modules: Vec<String>,
-    /// Introspection steps that were refused (e.g. INFO forbidden by ACL).
-    pub warnings: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct SessionInfo {
-    pub connection_id: String,
-    pub profile_id: String,
-    pub state: ConnState,
-    pub read_only: bool,
-    pub server: ServerSummary,
-}
-
-#[derive(Debug, Clone, Deserialize, TS)]
-#[ts(export)]
-pub struct ExecRequest {
-    pub request_id: String,
-    pub connection_id: String,
-    /// Database for this request. Defaults to the profile database.
-    pub db: Option<u32>,
-    pub args: Vec<Arg>,
-    /// Overrides the profile command timeout. `0` = no timeout (blocking commands).
-    pub timeout_ms: Option<u32>,
-    /// Cluster only: where to run it. Defaults to routing by key.
-    #[serde(default)]
-    #[ts(optional)]
-    pub target: Option<NodeTarget>,
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct ExecResponse {
-    pub value: RValue,
-    pub duration_ms: f64,
-    pub response_bytes: usize,
-    pub db: u32,
-    pub target: String,
-    pub classification: Classification,
-}
-
-#[derive(Debug, Clone, Deserialize, TS)]
-#[ts(export)]
-pub struct PipelineRequest {
-    pub request_id: String,
-    pub connection_id: String,
-    pub db: Option<u32>,
-    pub commands: Vec<Vec<Arg>>,
-    pub timeout_ms: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[serde(tag = "status", rename_all = "snake_case")]
-#[ts(export)]
-pub enum PipelineItem {
-    Ok { value: RValue },
-    Err { error: EngineError },
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct PipelineResponse {
-    pub items: Vec<PipelineItem>,
-    pub duration_ms: f64,
-}
+pub use kh_domain::raw::{ExecRequest, ExecResponse, PipelineItem, PipelineRequest, PipelineResponse};
+pub use kh_domain::session::{ConnState, ServerSummary, SessionInfo};
 
 /// A connection with the master it goes to (Sentinel; `None` elsewhere).
 pub(crate) type AddressedConn = (MultiplexedConnection, Option<(String, u16)>);

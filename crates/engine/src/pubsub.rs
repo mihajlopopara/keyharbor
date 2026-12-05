@@ -14,9 +14,7 @@ use std::time::Duration;
 
 use redis::aio::MultiplexedConnection;
 use redis::{PushInfo, PushKind, Value};
-use serde::Serialize;
 use tokio_util::sync::CancellationToken;
-use ts_rs::TS;
 
 use crate::activity::RecordCommands;
 use crate::conn::build_client;
@@ -29,33 +27,7 @@ pub const MAX_MESSAGES: usize = 10_000;
 pub const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PAYLOAD_SHOWN: usize = 64 * 1024;
 
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct PubSubMessage {
-    pub seq: f64,
-    pub at_ms: f64,
-    /// message, pmessage, smessage, subscribe, unsubscribe, psubscribe,
-    /// punsubscribe, disconnected, reconnected.
-    pub kind: String,
-    pub channel: Option<Blob>,
-    pub pattern: Option<Blob>,
-    pub payload: Option<Blob>,
-    /// Full payload size in bytes.
-    pub size: f64,
-    /// Human-readable note for connection events.
-    pub note: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct PubSubPoll {
-    pub messages: Vec<PubSubMessage>,
-    /// Messages dropped because the buffer was full (total since open).
-    pub dropped: f64,
-    pub connected: bool,
-    pub channels: Vec<Blob>,
-    pub patterns: Vec<Blob>,
-}
+pub use kh_domain::pubsub::{PubSubMessage, PubSubPoll};
 
 #[derive(Default)]
 struct Buffer {
