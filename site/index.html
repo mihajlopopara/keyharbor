@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KeyHarbor — desktop Redis client (beta)</title>
+  <meta name="description" content="KeyHarbor is a fast desktop Redis client for macOS, Windows and Linux. Works directly against Redis: no account, no cloud, no telemetry." />
+  <link rel="icon" type="image/png" href="logo.png" />
+  <meta property="og:title" content="KeyHarbor — desktop Redis client (beta)" />
+  <meta property="og:description" content="Key browser, console, Lua, Pub/Sub, Cluster, Sentinel, SSH tunnels and snapshots. macOS, Windows, Linux." />
+  <meta property="og:image" content="logo.png" />
+  <style>
+    :root {
+      --bg: #f4f4f5; --panel: #ffffff; --border: #e4e4e7; --text: #18181b; --muted: #71717a;
+      --accent: #7c3aed; --accent-text: #6d28d9; --accent-soft: #ede9fe; --warn-bg: #fffbeb; --warn-border: #fcd34d; --warn-text: #92400e;
+      --mono: ui-monospace, 'SF Mono', 'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, monospace;
+      color-scheme: light dark;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #18181a; --panel: #1f1f22; --border: #36363a; --text: #e7e7ea; --muted: #9d9da5;
+        --accent: #a78bfa; --accent-text: #c4b5fd; --accent-soft: #2e2550; --warn-bg: #2a2315; --warn-border: #6b5414; --warn-text: #fcd34d;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    a { color: var(--accent-text); }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+    header { padding: 72px 0 40px; text-align: center; }
+    header img { width: 96px; height: 96px; }
+    h1 { font-size: 44px; line-height: 1.1; margin: 16px 0 8px; letter-spacing: -0.02em; }
+    .beta { display: inline-block; vertical-align: middle; margin-left: 10px; padding: 2px 10px; border-radius: 999px; font-size: 14px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; background: var(--accent-soft); color: var(--accent-text); border: 1px solid var(--accent); }
+    .tagline { font-size: 20px; color: var(--muted); margin: 0 auto; max-width: 640px; }
+    .cta { margin-top: 28px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+    .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 22px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--border); background: var(--panel); color: var(--text); }
+    .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    @media (prefers-color-scheme: dark) { .btn.primary { color: #18181a; } }
+    .btn:hover { filter: brightness(1.06); }
+    .version { margin-top: 12px; color: var(--muted); font-size: 14px; min-height: 1.5em; }
+    section { padding: 40px 0; }
+    h2 { font-size: 26px; margin: 0 0 20px; letter-spacing: -0.01em; }
+    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px 20px; }
+    .card h3 { margin: 0 0 6px; font-size: 17px; }
+    .card p { margin: 0; color: var(--muted); font-size: 15px; }
+    .card.mine { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .dl-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+    .dl-list a { display: flex; justify-content: space-between; gap: 12px; text-decoration: none; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); }
+    .dl-list a:hover { background: var(--accent-soft); }
+    .dl-list .size { color: var(--muted); font-size: 13px; white-space: nowrap; }
+    .mine-label { font-size: 12px; font-weight: 600; color: var(--accent-text); margin-left: 6px; }
+    .note { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn-text); border-radius: 12px; padding: 16px 20px; font-size: 15px; }
+    .note p { margin: 6px 0; }
+    code { font-family: var(--mono); font-size: 0.9em; background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; word-break: break-all; }
+    footer { padding: 32px 0 56px; color: var(--muted); font-size: 14px; text-align: center; border-top: 1px solid var(--border); margin-top: 24px; }
+    footer a { color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <img src="logo.png" alt="KeyHarbor logo" />
+      <h1>KeyHarbor<span class="beta">Beta</span></h1>
+      <p class="tagline">A fast desktop Redis client for macOS, Windows and Linux. Works directly against your Redis: no account, no cloud, no telemetry.</p>
+      <div class="cta">
+        <a class="btn primary" id="primary-dl" href="https://github.com/mihajlopopara/keyharbor/releases/latest">Download</a>
+        <a class="btn" href="https://github.com/mihajlopopara/keyharbor">Source on GitHub</a>
+      </div>
+      <div class="version" id="version"></div>
+    </header>
+
+    <section>
+      <h2>What it does</h2>
+      <div class="grid">
+        <div class="card"><h3>Key browser</h3><p>A tree of keys with editors for strings, hashes, lists, sets, sorted sets and streams. Live TTL countdown, bulk delete and TTL changes with a preview.</p></div>
+        <div class="card"><h3>Console and Lua</h3><p>Each console has its own session, so MULTI, WATCH and SELECT behave as expected. Command help and completion, plus a library of saved Lua scripts.</p></div>
+        <div class="card"><h3>Cluster and Sentinel</h3><p>Routing by hash slot, commands sent to every primary or node, automatic failover following and a topology view.</p></div>
+        <div class="card"><h3>Secure connections</h3><p>TLS and mTLS, SSH tunnels with fingerprint confirmation, and passwords in the OS credential store.</p></div>
+        <div class="card"><h3>Snapshots</h3><p>Save a database, a folder or a search result to a file. Compare it with any connection, restore all or some keys, and undo bulk changes.</p></div>
+        <div class="card"><h3>Safe on production</h3><p>Production connections show a red banner and confirm every write. Read-only connections block changes.</p></div>
+      </div>
+    </section>
+
+    <section id="download">
+      <h2>Download</h2>
+      <div class="grid" id="platforms">
+        <div class="card" data-os="mac"><h3>macOS</h3><p>Apple Silicon (M1 and newer) and Intel.</p><ul class="dl-list" data-for="mac"></ul></div>
+        <div class="card" data-os="windows"><h3>Windows</h3><p>Windows 10 and 11, x64.</p><ul class="dl-list" data-for="windows"></ul></div>
+        <div class="card" data-os="linux"><h3>Linux</h3><p>x64: Debian/Ubuntu, Fedora/RHEL, or any distribution via AppImage.</p><ul class="dl-list" data-for="linux"></ul></div>
+      </div>
+      <p style="color: var(--muted); font-size: 14px; margin-top: 14px;">Every release also has <code>SHA256SUMS-*.txt</code> checksum files. <a href="https://github.com/mihajlopopara/keyharbor/releases">All releases and release notes</a>.</p>
+    </section>
+
+    <section>
+      <div class="note">
+        <strong>This is a beta, and the builds are not code-signed yet.</strong>
+        <p><b>macOS:</b> open the app once and click <i>Done</i>. Then go to <i>System Settings → Privacy &amp; Security</i> and click <i>Open Anyway</i>.</p>
+        <p><b>Windows:</b> when SmartScreen appears, click <i>More info → Run anyway</i>.</p>
+        <p>Found a bug or missing something? <a href="https://github.com/mihajlopopara/keyharbor/issues">Open an issue</a>.</p>
+      </div>
+    </section>
+  </div>
+
+  <footer>
+    <div class="wrap">KeyHarbor · <a href="https://github.com/mihajlopopara/keyharbor">GitHub</a> · <a href="https://github.com/mihajlopopara/keyharbor/releases">Releases</a> · <a href="https://github.com/mihajlopopara/keyharbor/issues">Issues</a></div>
+  </footer>
+
+  <script>
+    (function () {
+      var REPO = 'mihajlopopara/keyharbor';
+      var FILES = [
+        { os: 'mac', label: 'Apple Silicon (.dmg)', re: /_aarch64\.dmg$/ },
+        { os: 'mac', label: 'Intel (.dmg)', re: /_x64\.dmg$/ },
+        { os: 'windows', label: 'Installer (.exe)', re: /-setup\.exe$/ },
+        { os: 'windows', label: 'MSI package (.msi)', re: /\.msi$/ },
+        { os: 'linux', label: 'Debian / Ubuntu (.deb)', re: /\.deb$/ },
+        { os: 'linux', label: 'Fedora / RHEL (.rpm)', re: /\.rpm$/ },
+        { os: 'linux', label: 'AppImage', re: /\.AppImage$/ }
+      ];
+      var OS_NAMES = { mac: 'macOS', windows: 'Windows', linux: 'Linux' };
+
+      function detectOs() {
+        var p = ((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent || '').toLowerCase();
+        if (p.indexOf('mac') !== -1) return 'mac';
+        if (p.indexOf('win') !== -1) return 'windows';
+        if (p.indexOf('linux') !== -1 && p.indexOf('android') === -1) return 'linux';
+        return null;
+      }
+      function mb(bytes) { return (bytes / 1048576).toFixed(0) + ' MB'; }
+
+      var os = detectOs();
+      if (os) {
+        var card = document.querySelector('.card[data-os="' + os + '"]');
+        card.classList.add('mine');
+        var tag = document.createElement('span');
+        tag.className = 'mine-label';
+        tag.textContent = 'your system';
+        card.querySelector('h3').appendChild(tag);
+      }
+      var primary = document.getElementById('primary-dl');
+      primary.textContent = os ? 'Download for ' + OS_NAMES[os] : 'Download';
+      primary.href = '#download';
+
+      // Newest published release, beta (pre-release) or not.
+      fetch('https://api.github.com/repos/' + REPO + '/releases?per_page=10', { headers: { Accept: 'application/vnd.github+json' } })
+        .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function (releases) {
+          var rel = releases.filter(function (r) { return !r.draft; })[0];
+          if (!rel) throw new Error('no release');
+          var date = new Date(rel.published_at).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+          var v = document.getElementById('version');
+          v.textContent = 'Latest: ' + rel.tag_name + ' · ' + date + ' · ';
+          var notes = document.createElement('a');
+          notes.href = rel.html_url;
+          notes.textContent = 'release notes';
+          v.appendChild(notes);
+
+          FILES.forEach(function (f) {
+            var asset = rel.assets.filter(function (a) { return f.re.test(a.name); })[0];
+            if (!asset) return;
+            var li = document.createElement('li');
+            var a = document.createElement('a');
+            a.href = asset.browser_download_url;
+            var name = document.createElement('span');
+            name.textContent = f.label;
+            var size = document.createElement('span');
+            size.className = 'size';
+            size.textContent = mb(asset.size);
+            a.appendChild(name); a.appendChild(size); li.appendChild(a);
+            document.querySelector('.dl-list[data-for="' + f.os + '"]').appendChild(li);
+          });
+        })
+        .catch(function () {
+          document.querySelectorAll('.dl-list').forEach(function (ul) {
+            var li = document.createElement('li');
+            var a = document.createElement('a');
+            a.href = 'https://github.com/mihajlopopara/keyharbor/releases';
+            a.textContent = 'Download from GitHub Releases';
+            li.appendChild(a); ul.appendChild(li);
+          });
+        });
+    })();
+  </script>
+</body>
+</html>

@@ -15,7 +15,7 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 
 ## Download
 
-Latest installers for macOS, Windows and Linux: **[Releases → latest](https://github.com/mihajlopopara/keyharbor/releases/latest)**. Builds are not code-signed yet; the release page explains how to open them.
+**Beta.** Website and downloads: **[mihajlopopara.github.io/keyharbor](https://mihajlopopara.github.io/keyharbor/)**. All installers for macOS, Windows and Linux are also on **[Releases](https://github.com/mihajlopopara/keyharbor/releases)**. Builds are not code-signed yet; the website and the release page explain how to open them.
 
 ## Repository layout
 
