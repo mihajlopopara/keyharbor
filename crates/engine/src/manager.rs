@@ -261,7 +261,7 @@ pub struct Engine {
     sessions: RwLock<HashMap<String, Arc<Session>>>,
     ops: kh_app::ops::OpRegistry,
     pub limits: Limits,
-    pub activity: crate::activity::ActivityLog,
+    pub activity: Arc<crate::activity::ActivityLog>,
     pub(crate) consoles: crate::console::Consoles,
     pub(crate) pubsubs: crate::pubsub::PubSubs,
     pub(crate) bulk: crate::bulk::BulkState,
@@ -279,12 +279,17 @@ pub(crate) use kh_app::ops::OpGuard;
 
 impl Engine {
     pub fn new() -> Self {
+        Self::with_activity(Default::default())
+    }
+
+    /// An engine that records into a log shared with the application.
+    pub fn with_activity(activity: Arc<crate::activity::ActivityLog>) -> Self {
         install_crypto_provider();
         Engine {
             sessions: RwLock::new(HashMap::new()),
             ops: Default::default(),
             limits: Limits::default(),
-            activity: Default::default(),
+            activity,
             consoles: Default::default(),
             pubsubs: Default::default(),
             bulk: Default::default(),
@@ -481,6 +486,12 @@ impl Engine {
     )> {
         let s = self.session(connection_id)?;
         Ok((s.profile.clone(), s.secrets.clone(), s.closed.clone(), s.tunnel_addr()))
+    }
+
+    /// State and server facts of one open session.
+    pub fn session_info(&self, connection_id: &str) -> Option<SessionInfo> {
+        let s = self.sessions.read().unwrap().get(connection_id).cloned()?;
+        Some(self.info_of(&s))
     }
 
     pub fn sessions(&self) -> Vec<SessionInfo> {

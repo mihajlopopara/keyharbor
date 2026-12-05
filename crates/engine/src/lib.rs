@@ -7,6 +7,7 @@ pub mod catalog;
 pub mod commands;
 pub mod conn;
 pub mod console;
+pub mod driver;
 pub mod error;
 pub mod key_commands;
 pub mod keyspace;

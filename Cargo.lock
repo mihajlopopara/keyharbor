@@ -2534,8 +2534,10 @@ dependencies = [
 name = "kh-app"
 version = "0.4.1"
 dependencies = [
+ "async-trait",
  "kh-domain",
  "serde",
+ "tokio",
  "tokio-util",
  "ts-rs",
 ]
@@ -2558,6 +2560,7 @@ dependencies = [
 name = "kh-engine"
 version = "0.4.1"
 dependencies = [
+ "async-trait",
  "base64 0.23.1",
  "fs4",
  "futures-util",
