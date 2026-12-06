@@ -37,13 +37,14 @@ start_app() {
 }
 shot() { import -window root "$out/$1.png"; }
 
-# ---- 1. Create a profile through the inline form (URI → Use → Name → Save).
+# ---- 1. Create a profile: pick the store, then the inline form (URI → Use → Name → Save).
 start_app
 shot 1-home-empty
-xdotool mousemove 810 161 click 1; sleep 0.5
+xdotool mousemove 520 300 click 1; sleep 1                        # "Redis-compatible" card
+xdotool mousemove 810 180 click 1; sleep 0.5
 xdotool type --delay 50 "redis://$host:6379/2"; sleep 0.5
-xdotool mousemove 1011 161 click 1; sleep 1.5                     # Use
-xdotool mousemove 833 192 click 1; sleep 0.3; xdotool key ctrl+a
+xdotool mousemove 1011 180 click 1; sleep 1.5                     # Use
+xdotool mousemove 833 211 click 1; sleep 0.3; xdotool key ctrl+a
 xdotool type --delay 50 'e2e-local'; sleep 0.5
 xdotool key ctrl+s; sleep 2                                       # Save (Ctrl+S)
 shot 2-profile-saved

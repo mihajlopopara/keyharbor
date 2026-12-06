@@ -21,7 +21,11 @@ import type { EngineError } from '@/lib/bindings/EngineError'
 import { cloneProfile, ipc, newProfile, unknownHostFingerprint } from '@/lib/ipc'
 import { ENVIRONMENTS } from '@/lib/env'
 import { useProfiles } from '@/stores/profiles'
+import type { StoreKind } from '@/lib/bindings/StoreKind'
+import { storeKindInfo } from '@/lib/storeKinds'
 import ErrorBox from './ErrorBox.vue'
+import StoreLogo from './StoreLogo.vue'
+import StorePicker from './StorePicker.vue'
 
 const props = defineProps<{ initial: ConnectionProfile | null; connecting: boolean }>()
 const emit = defineEmits<{ saved: [ConnectionProfile]; deleted: []; connect: [ConnectionProfile, string | null] }>()
@@ -60,6 +64,12 @@ const error = ref<EngineError | null>(null)
 const showTls = ref(false)
 const showAdvanced = ref(false)
 const isNew = computed(() => !props.initial || !profiles.byId.has(props.initial.id))
+/** A new connection starts by picking the kind of store; "Change" comes back here. */
+const picking = ref(false)
+function pickStore(kind: StoreKind) {
+  p.value.kind = kind
+  picking.value = false
+}
 
 type Mode = 'TCP/IP' | 'Socket' | 'SSH'
 const mode = computed<Mode>({
@@ -84,6 +94,7 @@ watch(
     diag.value = null
     error.value = null
     showTls.value = p.value.tls.enabled
+    picking.value = !init
   },
   { immediate: true },
 )
@@ -106,11 +117,7 @@ const isUpstash = computed(() => p.value.kind === 'upstash_rest')
 const isMemcached = computed(() => p.value.kind === 'memcached')
 /** Kinds that only use host and port (plus a token for Upstash). */
 const isSimple = computed(() => isUpstash.value || isMemcached.value)
-const KINDS = [
-  { l: 'Redis-compatible', v: 'resp' },
-  { l: 'Upstash REST', v: 'upstash_rest' },
-  { l: 'Memcached', v: 'memcached' },
-]
+const store = computed(() => storeKindInfo(p.value.kind))
 // Only a change made in this form adjusts the fields; loading another profile doesn't.
 watch(
   () => [p.value, p.value.kind] as const,
@@ -261,20 +268,28 @@ async function duplicate() {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[560px] flex-col gap-3 py-6">
-    <div class="text-center text-[13px] font-semibold">
-      {{ isNew ? 'Enter connection details, or choose a connection on the left' : p.name }}
+  <StorePicker v-if="picking" :current="isNew ? null : p.kind" @pick="pickStore" />
+  <div v-else class="mx-auto flex w-full max-w-[560px] flex-col gap-3 py-6">
+    <div class="flex items-center gap-3">
+      <StoreLogo :kind="p.kind" :size="36" />
+      <div class="min-w-0 flex-1">
+        <div class="truncate text-[13px] font-semibold">{{ isNew ? `New ${store.title} connection` : p.name }}</div>
+        <div class="kh-muted truncate text-[11px]">{{ isNew ? store.tagline : `${store.title} · ${store.tagline}` }}</div>
+      </div>
+      <Button label="Change" icon="pi pi-arrow-left" text size="small" severity="secondary" aria-label="Change the kind of store" @click="picking = true" />
     </div>
-    <div class="flex justify-center">
-      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && (p.topology !== 'standalone' || isSimple)" :allow-empty="false" size="small" />
+    <div v-if="!isSimple" class="flex justify-center">
+      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && p.topology !== 'standalone'" :allow-empty="false" size="small" />
     </div>
 
     <div class="kh-panel grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-1.5 rounded-lg border kh-border p-4">
-      <span class="kh-label">URI</span>
-      <div class="flex gap-1">
-        <InputText v-model="uri" size="small" class="kh-mono flex-1" placeholder="redis://user:pass@host:6379/0" aria-label="Connection URI" @keydown.enter="importUri" />
-        <Button label="Use" size="small" severity="secondary" :disabled="!uri.trim()" @click="importUri" />
-      </div>
+      <template v-if="!isSimple">
+        <span class="kh-label">URI</span>
+        <div class="flex gap-1">
+          <InputText v-model="uri" size="small" class="kh-mono flex-1" placeholder="redis://user:pass@host:6379/0" aria-label="Connection URI" @keydown.enter="importUri" />
+          <Button label="Use" size="small" severity="secondary" :disabled="!uri.trim()" @click="importUri" />
+        </div>
+      </template>
 
       <span class="kh-label">Name</span>
       <InputText v-model="p.name" size="small" />
@@ -306,13 +321,6 @@ async function duplicate() {
       <div>
         <InputText :model-value="p.folder ?? ''" size="small" class="w-full" list="kh-folders" placeholder="e.g. Local, k8s - FP" @update:model-value="p.folder = $event ?? null" />
         <datalist id="kh-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
-      </div>
-
-      <span class="kh-label">Store</span>
-      <div class="flex items-center gap-2">
-        <SelectButton v-model="p.kind" :options="KINDS" option-label="l" option-value="v" :allow-empty="false" size="small" aria-label="Kind of store" />
-        <span v-if="isUpstash" class="kh-muted text-[11px]">REST API: host and token from the Upstash console</span>
-        <span v-else-if="isMemcached" class="kh-muted text-[11px]">string values with expiry; keys listed by the LRU crawler</span>
       </div>
 
       <template v-if="!isSimple">

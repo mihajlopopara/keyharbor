@@ -36,6 +36,8 @@ const info = ref<AppInfo | null>(null)
 const theme = ref<Theme>('system')
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 const editing = ref<ConnectionProfile | null>(null)
+/** Bumped by "New connection" so the form starts over even when it already shows a new one. */
+const formKey = ref(0)
 const connectingId = ref<string | null>(null)
 const passwordPrompt = ref<{ profile: ConnectionProfile; value: string } | null>(null)
 
@@ -144,9 +146,9 @@ const active = computed(() => connections.active)
     <main class="min-h-0 flex-1">
       <!-- Home: connection list + inline form -->
       <div v-show="connections.activeTabId === null" class="flex h-full">
-        <ConnectionList :selected-id="editing?.id ?? null" :connecting-id="connectingId" @select="editing = $event" @connect="connect($event)" @move="moveToGroup" @create="editing = null" />
+        <ConnectionList :selected-id="editing?.id ?? null" :connecting-id="connectingId" @select="editing = $event" @connect="connect($event)" @move="moveToGroup" @create="(editing = null), formKey++" />
         <div class="min-w-0 flex-1 overflow-y-auto px-6" style="background: var(--kh-bg)">
-          <ConnectionForm :initial="editing" :connecting="connectingId !== null" @saved="onSaved" @deleted="onDeleted" @connect="(p, pw) => connect(p, pw)" />
+          <ConnectionForm :key="formKey" :initial="editing" :connecting="connectingId !== null" @saved="onSaved" @deleted="onDeleted" @connect="(p, pw) => connect(p, pw)" />
         </div>
       </div>
       <!-- Open connections (kept alive) -->
