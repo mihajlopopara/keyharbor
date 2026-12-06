@@ -5,29 +5,30 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use kh_app::activity::ActivityEntry;
 use kh_app::activity::ActivityLog;
+use kh_app::snapshot_files as snap;
+use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
-use kh_engine::activity::ActivityEntry;
-use kh_engine::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
-use kh_engine::commands::{CommandCatalog, ServerCommands};
-use kh_engine::conn::DiagResult;
-use kh_engine::console::ConsoleInfo;
-use kh_engine::driver::RespDriver;
-use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
-use kh_engine::manager::{ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::pubsub::PubSubPoll;
-use kh_engine::snapshot::{
-    self as snap, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary, ExportFormat,
-    ExportReport, ExportRequest, FileStatus, ImportResult, ImportStart, JobProgress, KeyDiff, RebuildReport,
-    RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest, RestoreReport,
-    RestoreRunRequest, RestoreSelectRequest, SnapshotHeader, SnapshotKeyDetails, SnapshotKeysPage, SnapshotKeysRequest,
-    SnapshotKind, SnapshotListFilter, SnapshotSettings, SnapshotSummary, SnapshotValueRequest, UndoCaptureRequest,
-    UndoCaptureResult,
+use kh_domain::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
+use kh_domain::catalog::{CommandCatalog, ServerCommands};
+use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
+use kh_domain::profile::{ConnectionProfile, Secrets};
+use kh_domain::pubsub::PubSubPoll;
+use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
+use kh_domain::session::{DiagResult, SessionInfo};
+use kh_domain::snapshot::{
+    CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary, ExportFormat, ExportReport,
+    ExportRequest, FileStatus, ImportResult, ImportStart, JobProgress, KeyDiff, RebuildReport, RestoreCounts,
+    RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest, RestoreReport, RestoreRunRequest,
+    RestoreSelectRequest, SnapshotHeader, SnapshotKeyDetails, SnapshotKeysPage, SnapshotKeysRequest, SnapshotKind,
+    SnapshotListFilter, SnapshotSettings, SnapshotSummary, SnapshotValueRequest, UndoCaptureRequest, UndoCaptureResult,
 };
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::value::Arg;
-use kh_engine::{Engine, EngineError, ErrorKind};
+use kh_domain::topology::{NodeTarget, TopologyInfo};
+use kh_domain::value::Arg;
+use kh_domain::{EngineError, ErrorKind};
+use kh_engine::driver::RespDriver;
+use kh_engine::Engine;
 use kh_storage::{SavedScript, SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
@@ -38,8 +39,6 @@ const MAIN_WINDOW: &str = "main";
 pub struct AppState {
     /// Every store operation goes through the application facade.
     app: Arc<App>,
-    /// Snapshot files only (library, export, import, checks); no store I/O.
-    engine: Arc<Engine>,
     store: Arc<Store>,
     secrets: Arc<SecretStore>,
     /// connection id -> owning window label.
@@ -150,7 +149,7 @@ async fn profile_save(
             }
             if let Some(sec) = ssh_secret.as_deref().filter(|x| !x.is_empty()) {
                 let kind = match profile.ssh.auth {
-                    kh_engine::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
+                    kh_domain::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
                     _ => SecretKind::SshPassword,
                 };
                 k.set(&profile.id, kind, sec, remember);
@@ -251,11 +250,11 @@ async fn secrets_for(
     let id = profile.id.clone();
     let need_pw = override_pw.is_none() && profile.has_password;
     let ssh_kind = match profile.ssh.auth {
-        kh_engine::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
+        kh_domain::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
         _ => SecretKind::SshPassword,
     };
     let need_ssh = profile.ssh.enabled && override_ssh.is_none() && profile.ssh.has_secret;
-    let need_sentinel = profile.topology == kh_engine::profile::Topology::Sentinel && profile.sentinel.has_password;
+    let need_sentinel = profile.topology == kh_domain::profile::Topology::Sentinel && profile.sentinel.has_password;
     let (stored_pw, stored_ssh, stored_sentinel) = state
         .blocking(move |_, k| {
             let pw = if need_pw {
@@ -498,10 +497,10 @@ async fn console_exec(
 ) -> CmdResult<ConsoleRun> {
     state.check_owner(&window, &console_id)?;
     state.check_owner(&window, &connection_id)?;
-    let cmds = kh_engine::parser::parse(&text).map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))?;
+    let cmds = kh_domain::parser::parse(&text).map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))?;
     let mut items = Vec::with_capacity(cmds.len());
     for (i, args) in cmds.into_iter().enumerate() {
-        let command = kh_engine::activity::redact(&args);
+        let command = state.app.console_describe(&console_id, &args);
         // Cluster fan-out (all primaries / all nodes) runs on the shared cluster
         // connection with results per node; everything else on the console session.
         let (r, reset) = match &fan_out {
@@ -836,8 +835,8 @@ async fn snapshot_keys(
 ) -> CmdResult<SnapshotKeysPage> {
     require_main(&window)?;
     let path = snapshot_file(&state, &snapshot_entry(&state, req.snapshot_id.clone()).await?)?;
-    let engine = state.engine.clone();
-    run_blocking(move || engine.snapshot_keys(&path, &req)).await
+    let library = state.app.library.clone();
+    run_blocking(move || library.snapshot_keys(&path, &req)).await
 }
 
 #[tauri::command]
@@ -848,8 +847,8 @@ async fn snapshot_value(
 ) -> CmdResult<SnapshotKeyDetails> {
     require_main(&window)?;
     let path = snapshot_file(&state, &snapshot_entry(&state, req.snapshot_id.clone()).await?)?;
-    let engine = state.engine.clone();
-    run_blocking(move || engine.snapshot_value(&path, &req)).await
+    let library = state.app.library.clone();
+    run_blocking(move || library.snapshot_value(&path, &req)).await
 }
 
 #[tauri::command]
@@ -923,7 +922,7 @@ async fn snapshot_delete(window: WebviewWindow, state: State<'_, AppState>, id: 
         None => return Ok(false),
     };
     let path = snapshot_file(&state, &row)?;
-    state.engine.snapshot_forget(&path);
+    state.app.library.snapshot_forget(&path);
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -963,7 +962,7 @@ async fn snapshot_rebuild_index(window: WebviewWindow, state: State<'_, AppState
             // hold files that were copied in by hand.
             let valid = std::fs::File::open(&path)
                 .ok()
-                .and_then(|f| snap::format::validate(std::io::BufReader::new(f), |_| true).ok());
+                .and_then(|f| kh_domain::snapshot::format::validate(std::io::BufReader::new(f), |_| true).ok());
             if valid.is_none() {
                 skipped += 1;
                 continue;
@@ -1099,11 +1098,7 @@ fn snapshot_progress(
     request_id: String,
 ) -> CmdResult<Option<JobProgress>> {
     require_main(&window)?;
-    // Jobs on a connection (capture, compare, restore), else file jobs.
-    Ok(state
-        .app
-        .snapshot_progress(&request_id)
-        .or_else(|| state.engine.snapshot_progress(&request_id)))
+    Ok(state.app.snapshot_progress(&request_id))
 }
 
 /// A file name for the save dialog: the snapshot name without characters
@@ -1175,7 +1170,8 @@ async fn snapshot_export(
     };
     let out = picked.into_path().map_err(internal)?;
     let report = state
-        .engine
+        .app
+        .library
         .snapshot_export(
             &req.request_id,
             src,
@@ -1235,7 +1231,8 @@ async fn snapshot_import_wait(
     // Copied first, and the copy is what gets checked and kept; it removes
     // itself on every early return below.
     let copy = match state
-        .engine
+        .app
+        .library
         .snapshot_import_copy(&request_id, path, &state.snap_dir)
         .await
     {
@@ -1347,7 +1344,8 @@ async fn snapshot_compare(
     state.check_owner(&window, &req.connection_id)?;
     let (row, path) = snapshot_source(&state, req.snapshot_id.clone()).await?;
     state
-        .engine
+        .app
+        .library
         .snapshot_verify(&req.request_id, &path, &row.file_hash)
         .await?;
     state.app.compare(req, &path).await
@@ -1410,7 +1408,8 @@ async fn restore_plan(
         }
     }
     state
-        .engine
+        .app
+        .library
         .snapshot_verify(&req.request_id, &path, &row.file_hash)
         .await?;
     state.app.restore_plan(req, &path).await
@@ -1483,7 +1482,7 @@ async fn apply_retention(state: &AppState, keep_id: String) {
     match r {
         Ok(removed) => {
             for x in removed {
-                state.engine.snapshot_forget(&state.snap_dir.join(&x.file_name));
+                state.app.library.snapshot_forget(&state.snap_dir.join(&x.file_name));
             }
         }
         Err(e) => tracing::warn!("snapshot retention: {}", e.message),
@@ -1538,10 +1537,11 @@ pub fn run() {
             // Composition root: the application, its shared activity log, and
             // one driver per kind of store.
             let activity = Arc::new(ActivityLog::default());
-            let engine = Arc::new(Engine::with_activity(activity.clone()));
+            let library = Arc::new(SnapshotLibrary::default());
+            let engine = Arc::new(Engine::with_shared(activity.clone(), library.clone()));
             // Confirmed SSH host keys live here; ~/.ssh/known_hosts is only read.
             engine.set_known_hosts_file(dir.join("known_hosts"));
-            let mut application = App::new(activity);
+            let mut application = App::new(activity, library);
             application.register(Arc::new(RespDriver::new(engine.clone())));
             let snap_dir = dir.join("snapshots");
             if let Err(e) = snap::ensure_private_dir(&snap_dir) {
@@ -1555,7 +1555,6 @@ pub fn run() {
             tracing::info!(data_dir = %dir.display(), "storage ready");
             app.manage(AppState {
                 app: Arc::new(application),
-                engine,
                 store: Arc::new(store),
                 secrets: Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop")))),
                 owners: Mutex::new(HashMap::new()),

@@ -2496,6 +2496,7 @@ name = "keyharbor"
 version = "0.4.1"
 dependencies = [
  "kh-app",
+ "kh-domain",
  "kh-engine",
  "kh-storage",
  "serde",
@@ -2536,11 +2537,17 @@ name = "kh-app"
 version = "0.4.1"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
+ "fs4",
+ "hex",
  "kh-domain",
  "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tokio-util",
  "ts-rs",
+ "uuid",
 ]
 
 [[package]]

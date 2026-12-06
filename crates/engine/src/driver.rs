@@ -22,9 +22,9 @@ use crate::manager::{Engine, ExecRequest, ExecResponse, PipelineRequest, Pipelin
 use crate::profile::{ConnectionProfile, Secrets, Topology};
 use crate::pubsub::PubSubPoll;
 use crate::snapshot::{
-    AutoSnapshotSettings, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary,
-    JobProgress, KeyDiff, RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest,
-    RestoreReport, RestoreRunRequest, RestoreSelectRequest, SnapshotSummary, UndoCaptureRequest, UndoCaptureResult,
+    AutoSnapshotSettings, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary, KeyDiff,
+    RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest, RestoreReport,
+    RestoreRunRequest, RestoreSelectRequest, SnapshotSummary, UndoCaptureRequest, UndoCaptureResult,
 };
 use crate::topology::TopologyInfo;
 use crate::value::Arg;
@@ -185,6 +185,10 @@ impl ConsolePort for RespSession {
     fn close(&self, console_id: &str) -> bool {
         self.engine.console_close(console_id)
     }
+
+    fn describe(&self, args: &[Vec<u8>]) -> String {
+        crate::activity::redact(args)
+    }
 }
 
 #[async_trait]
@@ -270,10 +274,6 @@ impl BulkPort for RespSession {
 impl SnapshotPort for RespSession {
     async fn capture(&self, req: CaptureRequest, dir: &Path) -> EngineResult<SnapshotSummary> {
         self.engine.snapshot_capture(req, dir).await
-    }
-
-    fn progress(&self, request_id: &str) -> Option<JobProgress> {
-        self.engine.snapshot_progress(request_id)
     }
 
     async fn undo_capture(

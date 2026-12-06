@@ -483,7 +483,7 @@ async fn viewer_lists_searches_and_pages_values() {
         offset,
         limit,
     };
-    let page = e.snapshot_keys(&p, &keys(None, None, 0, 500)).unwrap();
+    let page = e.library.snapshot_keys(&p, &keys(None, None, 0, 500)).unwrap();
     assert_eq!(
         (page.total, page.matching, page.rows.len()),
         (s.key_count, s.key_count, 500)
@@ -494,21 +494,35 @@ async fn viewer_lists_searches_and_pages_values() {
         "sorted by bytes"
     );
     // Contains vs glob, as the key browser.
-    let page = e.snapshot_keys(&p, &keys(Some("ttl:none:99"), None, 0, 100)).unwrap();
+    let page = e
+        .library
+        .snapshot_keys(&p, &keys(Some("ttl:none:99"), None, 0, 100))
+        .unwrap();
     assert_eq!(page.matching, 11.0); // 99, 990 … 999
-    let page = e.snapshot_keys(&p, &keys(Some("user:\\[x\\]"), None, 0, 100)).unwrap();
+    let page = e
+        .library
+        .snapshot_keys(&p, &keys(Some("user:\\[x\\]"), None, 0, 100))
+        .unwrap();
     assert_eq!(page.matching, 1.0);
-    let page = e.snapshot_keys(&p, &keys(None, Some("module"), 0, 100)).unwrap();
+    let page = e
+        .library
+        .snapshot_keys(&p, &keys(None, Some("module"), 0, 100))
+        .unwrap();
     assert_eq!(page.matching, 3.0);
     assert!(page
         .rows
         .iter()
         .all(|r| r.record == RecordKind::Dump && r.module.is_some()));
     let page = e
+        .library
         .snapshot_keys(&p, &keys(Some("ttl:1*"), Some("string"), 50, 50))
         .unwrap();
     assert_eq!((page.matching, page.rows.len()), (111.0, 50)); // ttl:1, ttl:10…19, ttl:100…199
-    let row = &e.snapshot_keys(&p, &keys(Some("h:200k"), None, 0, 1)).unwrap().rows[0];
+    let row = &e
+        .library
+        .snapshot_keys(&p, &keys(Some("h:200k"), None, 0, 1))
+        .unwrap()
+        .rows[0];
     assert!(row.flags.read_in_pages && !row.flags.field_ttls);
     assert_eq!(row.len, Some(200_000.0));
 
@@ -520,25 +534,26 @@ async fn viewer_lists_searches_and_pages_values() {
         limit,
         max_bytes: max,
     };
-    let v = e.snapshot_value(&p, &val(b"h:200k", None, 200, 1024)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"h:200k", None, 200, 1024)).unwrap();
     let kh_engine::keyspace::KeyValue::Hash { entries, next } = &v.details.value else {
         panic!()
     };
     assert_eq!(entries.len(), 200);
     assert_eq!(next.as_deref(), Some("200"));
     let v2 = e
+        .library
         .snapshot_value(&p, &val(b"h:200k", Some("199900".into()), 200, 1024))
         .unwrap();
     let kh_engine::keyspace::KeyValue::Hash { entries, next } = &v2.details.value else {
         panic!()
     };
     assert_eq!((entries.len(), next.clone()), (100, None));
-    let v = e.snapshot_value(&p, &val(b"str:1mib", None, 1, 1000)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"str:1mib", None, 1, 1000)).unwrap();
     let kh_engine::keyspace::KeyValue::String { value } = &v.details.value else {
         panic!()
     };
     assert!(value.truncated && value.len == 1 << 20);
-    let v = e.snapshot_value(&p, &val(b"z:scores", None, 100, 100)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"z:scores", None, 100, 100)).unwrap();
     let kh_engine::keyspace::KeyValue::Zset { members, .. } = &v.details.value else {
         panic!()
     };
@@ -554,14 +569,14 @@ async fn viewer_lists_searches_and_pages_values() {
     assert_eq!(scores["pinf"], "inf");
     assert_eq!(scores["big"], "9007199254740992");
     assert_eq!(scores["tenth"], "0.1");
-    let v = e.snapshot_value(&p, &val(b"h:fttl", None, 10, 100)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"h:fttl", None, 10, 100)).unwrap();
     assert_eq!(v.field_expiries.as_ref().unwrap().len(), 3);
-    let v = e.snapshot_value(&p, &val(b"x:groups", None, 10, 100)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"x:groups", None, 10, 100)).unwrap();
     let meta = v.stream_meta.unwrap();
     assert_eq!((meta.groups.len(), meta.max_deleted_id.as_deref()), (3, Some("1000-1")));
-    let v = e.snapshot_value(&p, &val(b"j:doc", None, 10, 100)).unwrap();
+    let v = e.library.snapshot_value(&p, &val(b"j:doc", None, 10, 100)).unwrap();
     assert_eq!(v.dump.as_ref().unwrap().module.as_deref(), Some("ReJSON"));
-    assert!(e.snapshot_value(&p, &val(b"nope", None, 10, 100)).is_err());
+    assert!(e.library.snapshot_value(&p, &val(b"nope", None, 10, 100)).is_err());
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -580,6 +595,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
 
     // .khsnap: an exact copy.
     let r = e
+        .library
         .snapshot_export(
             &rid(),
             src.clone(),
@@ -596,6 +612,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
 
     // RESP for 6.2 → redis-cli --pipe into R62 db 10: 0 errors.
     let r = e
+        .library
         .snapshot_export(
             &rid(),
             src.clone(),
@@ -671,6 +688,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
 
     // RESP "same version" → S82 db 11: field TTLs, stream metadata and module keys too.
     let r = e
+        .library
         .snapshot_export(
             &rid(),
             src.clone(),
@@ -710,6 +728,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
 
     // NDJSON: every line parses; binary as $b64; trailer hash.
     let r = e
+        .library
         .snapshot_export(
             &rid(),
             src.clone(),
@@ -766,7 +785,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
         std::fs::write(&f, bytes).unwrap();
         f
     };
-    let v = e.snapshot_validate(&rid(), src.clone()).await.unwrap();
+    let v = e.library.snapshot_validate(&rid(), src.clone()).await.unwrap();
     assert_eq!(
         (v.file_hash.clone(), v.key_records as f64),
         (s.file_hash.clone(), s.key_count)
@@ -774,6 +793,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
     let mut flipped = good.clone();
     flipped[good.len() / 2] ^= 0x10;
     let err = e
+        .library
         .snapshot_validate(&rid(), check("flip.khsnap", flipped))
         .await
         .unwrap_err();
@@ -784,6 +804,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
         ImportRefusalCode::Integrity
     );
     let err = e
+        .library
         .snapshot_validate(&rid(), check("cut.khsnap", good[..good.len() - 1024].to_vec()))
         .await
         .unwrap_err();
@@ -793,6 +814,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
     newer[8] = 2;
     newer[10] = 1;
     let err = e
+        .library
         .snapshot_validate(&rid(), check("new.khsnap", newer))
         .await
         .unwrap_err();
@@ -876,6 +898,7 @@ async fn acl_user_without_dump_lists_module_keys_as_forbidden() {
         info.summary.completeness
     );
     let page = e
+        .library
         .snapshot_keys(
             &path_of(&dir, &s),
             &SnapshotKeysRequest {
@@ -1098,6 +1121,7 @@ async fn limits_skip_large_values_truncate_and_flag_changes() {
     assert_eq!(s.state, SnapshotState::Incomplete);
     assert_eq!(s.key_count, 300.0);
     let page = e
+        .library
         .snapshot_keys(
             &path_of(&dir, &s),
             &SnapshotKeysRequest {
@@ -1623,6 +1647,7 @@ fn perf_first_page_of_a_million_key_snapshot() {
     let e = Engine::new();
     let started = Instant::now();
     let page = e
+        .library
         .snapshot_keys(
             &path,
             &SnapshotKeysRequest {
@@ -1675,6 +1700,7 @@ async fn a_stream_with_too_many_groups_is_skipped_and_reported() {
     let s = capture(&e, &c, 5, scope, None, &dir).await;
     assert_eq!((s.state, s.key_count), (SnapshotState::Incomplete, 1.0));
     let page = e
+        .library
         .snapshot_keys(
             &path_of(&dir, &s),
             &SnapshotKeysRequest {
@@ -1715,30 +1741,38 @@ async fn import_checks_its_own_copy_and_cleans_up() {
 
     // Not a snapshot: refused before copying. Damaged: refused, copy removed.
     std::fs::write(&src, b"not a snapshot at all, just text").unwrap();
-    let err = e.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap_err();
+    let err = e
+        .library
+        .snapshot_import_copy(&rid(), src.clone(), &lib)
+        .await
+        .unwrap_err();
     assert_eq!(err.code.as_deref(), Some("SNAP_NOT_SNAPSHOT"));
     let mut bad = good.clone();
     bad[40] ^= 1;
     std::fs::write(&src, &bad).unwrap();
-    let err = e.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap_err();
+    let err = e
+        .library
+        .snapshot_import_copy(&rid(), src.clone(), &lib)
+        .await
+        .unwrap_err();
     assert_eq!(err.code.as_deref(), Some("SNAP_INTEGRITY"));
     assert_eq!(files(), 0);
 
     // Good, then the picked file changes: the stored file is what was checked.
     std::fs::write(&src, &good).unwrap();
-    let copy = e.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap();
+    let copy = e.library.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap();
     std::fs::write(&src, &bad).unwrap();
     let dest = lib.join("stored.khsnap");
     copy.commit(&dest).unwrap();
     let hash = copy.validated.file_hash.clone();
     drop(copy);
     assert_eq!(std::fs::read(&dest).unwrap(), good);
-    e.snapshot_verify(&rid(), &dest, &hash).await.unwrap();
+    e.library.snapshot_verify(&rid(), &dest, &hash).await.unwrap();
     assert_eq!(files(), 1);
 
     // Dropped without commit (a duplicate, an index error): removed.
     std::fs::write(&src, &good).unwrap();
-    drop(e.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap());
+    drop(e.library.snapshot_import_copy(&rid(), src.clone(), &lib).await.unwrap());
     assert_eq!(files(), 1);
 
     // Sweep: only old import copies.

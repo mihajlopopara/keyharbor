@@ -25,6 +25,7 @@ use kh_domain::value::Arg;
 
 use crate::activity::ActivityLog;
 use crate::ports::{StoreDriver, StoreKind, StoreSession};
+use crate::snapshot_files::SnapshotLibrary;
 
 /// Things created on a session and addressed by their own id afterwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -42,6 +43,8 @@ pub struct App {
     /// (kind, id) → connection id.
     handles: Mutex<HashMap<(Handle, String), String>>,
     pub activity: Arc<ActivityLog>,
+    /// Snapshot files and the progress of every snapshot job.
+    pub library: Arc<SnapshotLibrary>,
 }
 
 fn unsupported(what: &str) -> EngineError {
@@ -53,12 +56,14 @@ fn unknown(what: &str, id: &str) -> EngineError {
 }
 
 impl App {
-    pub fn new(activity: Arc<ActivityLog>) -> Self {
+    /// Store drivers must report into the same `activity` log and `library`.
+    pub fn new(activity: Arc<ActivityLog>, library: Arc<SnapshotLibrary>) -> Self {
         App {
             drivers: HashMap::new(),
             sessions: RwLock::new(HashMap::new()),
             handles: Mutex::new(HashMap::new()),
             activity,
+            library,
         }
     }
 
@@ -226,6 +231,17 @@ impl App {
         s.console().ok_or_else(|| unsupported("consoles"))?.info(console_id)
     }
 
+    /// A command as the console shows it (secrets hidden by the store's rules).
+    pub fn console_describe(&self, console_id: &str, args: &[Vec<u8>]) -> String {
+        match self.session_of(Handle::Console, console_id, "console") {
+            Ok(s) => match s.console() {
+                Some(c) => c.describe(args),
+                None => String::new(),
+            },
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn console_close(&self, console_id: &str) -> bool {
         let Ok(s) = self.session_of(Handle::Console, console_id, "console") else {
             return false;
@@ -359,11 +375,9 @@ impl App {
             .await
     }
 
-    /// Progress of a capture, compare or restore running on a session.
+    /// Progress of any snapshot job: on a session or on files only.
     pub fn snapshot_progress(&self, request_id: &str) -> Option<JobProgress> {
-        self.open_sessions()
-            .iter()
-            .find_map(|s| s.snapshots().and_then(|p| p.progress(request_id)))
+        self.library.snapshot_progress(request_id)
     }
 
     pub async fn undo_capture(

@@ -4,16 +4,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::format::{
+use super::SnapshotLibrary;
+use super::{format_error, io_error};
+use kh_domain::error::{EngineError, EngineResult, ErrorKind};
+use kh_domain::keyspace::{KeyDetails, KeyValue, StreamEntry};
+use kh_domain::snapshot::format::{
     chunk_header, elem, ElementRef, IndexEntry, SkippedEntry, SnapReader, FLAG_CHANGED_WHILE_READING, FLAG_FIELD_TTLS,
     FLAG_READ_IN_PAGES,
 };
-use super::types::*;
-use super::{format_error, io_error};
-use crate::error::{EngineError, EngineResult, ErrorKind};
-use crate::keyspace::{KeyDetails, KeyValue, StreamEntry};
-use crate::manager::Engine;
-use crate::value::Blob;
+use kh_domain::snapshot::types::*;
+use kh_domain::value::Blob;
 
 const MAX_ROWS: u32 = 5000;
 const MAX_KEY_BYTES: usize = 1 << 20;
@@ -121,7 +121,7 @@ pub fn glob_match(pattern: &[u8], s: &[u8]) -> bool {
 }
 
 /// The key browser's search rule: glob characters → glob, else "contains".
-pub(crate) fn matcher(search: Option<&str>) -> impl Fn(&[u8]) -> bool + '_ {
+pub fn matcher(search: Option<&str>) -> impl Fn(&[u8]) -> bool + '_ {
     let s = search.map(str::trim).filter(|s| !s.is_empty());
     let glob = s.is_some_and(|s| s.bytes().any(|c| matches!(c, b'*' | b'?' | b'[' | b']')));
     move |key: &[u8]| match s {
@@ -148,7 +148,7 @@ fn row(e: &IndexEntry, approximate: bool) -> SnapshotKeyRow {
     }
 }
 
-pub(crate) fn flags_of(f: u64) -> KeyFlags {
+pub fn flags_of(f: u64) -> KeyFlags {
     KeyFlags {
         read_in_pages: f & FLAG_READ_IN_PAGES != 0,
         changed_while_reading: f & FLAG_CHANGED_WHILE_READING != 0,
@@ -156,7 +156,7 @@ pub(crate) fn flags_of(f: u64) -> KeyFlags {
     }
 }
 
-pub(crate) fn open_reader(path: &Path) -> EngineResult<SnapReader<std::io::BufReader<std::fs::File>>> {
+pub fn open_reader(path: &Path) -> EngineResult<SnapReader<std::io::BufReader<std::fs::File>>> {
     let f = std::fs::File::open(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             EngineError {
@@ -173,7 +173,7 @@ pub(crate) fn open_reader(path: &Path) -> EngineResult<SnapReader<std::io::BufRe
 
 /// Redis-style score text: integers without a fraction, otherwise the
 /// shortest form that reads back to the same double.
-pub(crate) fn score_text(s: f64) -> String {
+pub fn score_text(s: f64) -> String {
     if s.is_infinite() {
         return if s > 0.0 { "inf".into() } else { "-inf".into() };
     }
@@ -190,11 +190,11 @@ pub(crate) fn score_text(s: f64) -> String {
     format!("{s:?}")
 }
 
-impl Engine {
+impl SnapshotLibrary {
     /// Index of a library file (cached for the last few files opened).
     pub fn snapshot_index(&self, path: &Path) -> EngineResult<Arc<LoadedIndex>> {
         {
-            let mut cache = self.snapshots.indexes.lock().unwrap();
+            let mut cache = self.indexes.lock().unwrap();
             if let Some(i) = cache.iter().position(|(p, _)| p == path) {
                 let hit = cache.remove(i);
                 let idx = hit.1.clone();
@@ -218,7 +218,7 @@ impl Engine {
             skipped: r.skipped().map_err(format_error)?,
             approximate: header.clock_basis == ClockBasis::Approximate,
         });
-        let mut cache = self.snapshots.indexes.lock().unwrap();
+        let mut cache = self.indexes.lock().unwrap();
         cache.retain(|(p, _)| p != path);
         cache.push((path.to_path_buf(), loaded.clone()));
         let excess = cache.len().saturating_sub(CACHED_INDEXES);

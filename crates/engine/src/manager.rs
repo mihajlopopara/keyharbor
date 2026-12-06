@@ -266,6 +266,8 @@ pub struct Engine {
     pub(crate) pubsubs: crate::pubsub::PubSubs,
     pub(crate) bulk: crate::bulk::BulkState,
     pub(crate) snapshots: crate::snapshot::SnapshotJobs,
+    /// Snapshot files and job progress, shared with the application.
+    pub library: Arc<kh_app::snapshot_files::SnapshotLibrary>,
     known_hosts: RwLock<Option<crate::ssh::KnownHosts>>,
 }
 
@@ -284,6 +286,15 @@ impl Engine {
 
     /// An engine that records into a log shared with the application.
     pub fn with_activity(activity: Arc<crate::activity::ActivityLog>) -> Self {
+        Self::with_shared(activity, Default::default())
+    }
+
+    /// An engine that shares its activity log and snapshot library with the
+    /// application.
+    pub fn with_shared(
+        activity: Arc<crate::activity::ActivityLog>,
+        library: Arc<kh_app::snapshot_files::SnapshotLibrary>,
+    ) -> Self {
         install_crypto_provider();
         Engine {
             sessions: RwLock::new(HashMap::new()),
@@ -294,6 +305,7 @@ impl Engine {
             pubsubs: Default::default(),
             bulk: Default::default(),
             snapshots: Default::default(),
+            library,
             known_hosts: RwLock::new(None),
         }
     }
@@ -525,7 +537,8 @@ impl Engine {
     /// (`request_id#0`, `#1`, …). Cancelling does NOT prove the server didn't
     /// execute it.
     pub fn cancel(&self, request_id: &str) -> bool {
-        self.ops.cancel(request_id)
+        // Snapshot file jobs run in the library's registry.
+        self.ops.cancel(request_id) | self.library.ops.cancel(request_id)
     }
 
     pub async fn exec(&self, req: ExecRequest) -> EngineResult<ExecResponse> {

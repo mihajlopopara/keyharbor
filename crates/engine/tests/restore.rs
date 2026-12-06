@@ -1523,6 +1523,7 @@ async fn resp_export_piped_into_62_differs_only_by_the_listed_omissions() {
     let s = capture(&e, &c, SRC, &format!("{p}*"), None, &dir).await;
     let out = dir.join("seed.resp");
     let rep = e
+        .library
         .snapshot_export(
             &rid(),
             path_of(&dir, &s),
@@ -2734,10 +2735,10 @@ async fn a_library_file_changed_on_disk_is_refused() {
     let s = capture(&e, &c, SRC, &format!("{p}*"), None, &dir).await;
     let path = path_of(&dir, &s);
     // The recorded hash verifies (twice: the second from the size + mtime cache).
-    e.snapshot_verify(&rid(), &path, &s.file_hash).await.unwrap();
-    e.snapshot_verify(&rid(), &path, &s.file_hash).await.unwrap();
+    e.library.snapshot_verify(&rid(), &path, &s.file_hash).await.unwrap();
+    e.library.snapshot_verify(&rid(), &path, &s.file_hash).await.unwrap();
     let wrong = "0".repeat(64);
-    let err = e.snapshot_verify(&rid(), &path, &wrong).await.unwrap_err();
+    let err = e.library.snapshot_verify(&rid(), &path, &wrong).await.unwrap_err();
     assert_eq!(err.code.as_deref(), Some("SNAP_FILE_CHANGED"));
 
     // A file changed after the compare: no more key diffs from it.
@@ -2771,7 +2772,11 @@ async fn a_library_file_changed_on_disk_is_refused() {
     let err = e.compare_key(&cs.compare_id, t(&format!("{p}a"))).await.unwrap_err();
     assert_eq!(err.code.as_deref(), Some("SNAP_FILE_CHANGED"), "{err:?}");
     // …and the next check of the changed file fails too.
-    let err = e.snapshot_verify(&rid(), &path, &s.file_hash).await.unwrap_err();
+    let err = e
+        .library
+        .snapshot_verify(&rid(), &path, &s.file_hash)
+        .await
+        .unwrap_err();
     assert_eq!(err.code.as_deref(), Some("SNAP_FILE_CHANGED"));
     wipe(&e, &c, SRC, &format!("{p}*")).await;
     std::fs::remove_dir_all(dir).ok();

@@ -18,9 +18,9 @@ use kh_domain::pubsub::PubSubPoll;
 use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
 use kh_domain::session::{DiagResult, SessionInfo};
 use kh_domain::snapshot::{
-    AutoSnapshotSettings, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary,
-    JobProgress, KeyDiff, RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest,
-    RestoreReport, RestoreRunRequest, RestoreSelectRequest, SnapshotSummary, UndoCaptureRequest, UndoCaptureResult,
+    AutoSnapshotSettings, CaptureRequest, CompareKeysPage, CompareKeysRequest, CompareRequest, CompareSummary, KeyDiff,
+    RestoreCounts, RestorePlan, RestorePlanKeysPage, RestorePlanKeysRequest, RestorePlanRequest, RestoreReport,
+    RestoreRunRequest, RestoreSelectRequest, SnapshotSummary, UndoCaptureRequest, UndoCaptureResult,
 };
 use kh_domain::topology::TopologyInfo;
 use kh_domain::value::Arg;
@@ -108,6 +108,8 @@ pub trait ConsolePort: Send + Sync {
     ) -> (EngineResult<ExecResponse>, bool);
     fn info(&self, console_id: &str) -> EngineResult<ConsoleInfo>;
     fn close(&self, console_id: &str) -> bool;
+    /// One command as shown in the console history, with secrets hidden.
+    fn describe(&self, args: &[Vec<u8>]) -> String;
 }
 
 #[async_trait]
@@ -158,8 +160,8 @@ pub trait BulkPort: Send + Sync {
 /// Snapshot work that reads or writes this store.
 #[async_trait]
 pub trait SnapshotPort: Send + Sync {
+    /// Progress is reported to the application's snapshot library.
     async fn capture(&self, req: CaptureRequest, dir: &Path) -> EngineResult<SnapshotSummary>;
-    fn progress(&self, request_id: &str) -> Option<JobProgress>;
     async fn undo_capture(
         &self,
         req: UndoCaptureRequest,

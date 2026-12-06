@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use kh_app::activity::ActivityLog;
+use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
 use kh_engine::command::{CommandOutcome, Element, KeyCommand};
 use kh_engine::driver::RespDriver;
@@ -37,8 +38,9 @@ async fn app_over_the_resp_driver() {
         }
     };
     let log = Arc::new(ActivityLog::default());
-    let engine = Arc::new(Engine::with_activity(log.clone()));
-    let mut app = App::new(log.clone());
+    let library = Arc::new(SnapshotLibrary::default());
+    let engine = Arc::new(Engine::with_shared(log.clone(), library.clone()));
+    let mut app = App::new(log.clone(), library);
     app.register(Arc::new(RespDriver::new(engine)));
 
     let (p, pw) = ConnectionProfile::from_uri("app", &url).unwrap();

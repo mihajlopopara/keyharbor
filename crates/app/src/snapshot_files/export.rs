@@ -15,13 +15,15 @@ use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
-use super::format::{self, chunk_header, Element, IndexEntry, KeyRecord, SnapReader, StreamMeta, Validated};
-use super::types::*;
 use super::view::score_text;
+use super::SnapshotLibrary;
 use super::{format_error, io_error, now_ms, ProgressHandle};
-use crate::error::{EngineError, EngineResult, ErrorKind};
-use crate::manager::Engine;
-use crate::value::Blob;
+use kh_domain::error::{EngineError, EngineResult, ErrorKind};
+use kh_domain::snapshot::format::{
+    self, chunk_header, Element, IndexEntry, KeyRecord, SnapReader, StreamMeta, Validated,
+};
+use kh_domain::snapshot::types::*;
+use kh_domain::value::Blob;
 
 const MAX_OMISSIONS: usize = 1000;
 /// Elements per write command in the RESP file.
@@ -629,7 +631,7 @@ fn copy_with_hash(src: &Path, out: &mut impl Write, ctx: &Ctx) -> EngineResult<S
     Ok(hex::encode(h.finalize()))
 }
 
-impl Engine {
+impl SnapshotLibrary {
     /// Exports a library file to `out` (a path the user picked in a native
     /// dialog). `expected_hash` is the library file's SHA-256 (khsnap check).
     pub async fn snapshot_export(
@@ -766,7 +768,7 @@ impl ImportCopy {
 const IMPORT_PART_PREFIX: &str = ".import-";
 const IMPORT_PART_SUFFIX: &str = ".khsnap.part";
 
-impl Engine {
+impl SnapshotLibrary {
     /// Import: a file that doesn't start like a snapshot is refused
     /// before anything is copied; otherwise it is copied into `dir` and the
     /// **copy** is validated, so what is checked is what is stored.

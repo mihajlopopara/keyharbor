@@ -125,7 +125,7 @@ impl StoreDriver for FakeDriver {
 }
 
 fn app_with(driver: Arc<FakeDriver>) -> App {
-    let mut app = App::new(Arc::new(ActivityLog::default()));
+    let mut app = App::new(Arc::new(ActivityLog::default()), Default::default());
     app.register(driver);
     app
 }
