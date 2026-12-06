@@ -123,7 +123,14 @@ jobs:
           ls -la artifacts
           prerelease=""
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" artifacts/* \
-            --title "KeyHarbor ${GITHUB_REF_NAME#v} (beta)" \
-            --notes-file .github/release-notes.md \
-            --generate-notes $prerelease
+          title="KeyHarbor ${GITHUB_REF_NAME#v} (beta)"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # The tag was moved to a newer commit: refresh the existing release.
+            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file .github/release-notes.md $prerelease
+          else
+            gh release create "$GITHUB_REF_NAME" artifacts/* \
+              --title "$title" \
+              --notes-file .github/release-notes.md \
+              --generate-notes $prerelease
+          fi
