@@ -171,10 +171,14 @@ pub trait SnapshotPort: Send + Sync {
     fn compare_keys(&self, req: &CompareKeysRequest) -> EngineResult<CompareKeysPage>;
     async fn compare_key(&self, compare_id: &str, key: Arg) -> EngineResult<KeyDiff>;
     fn compare_discard(&self, compare_id: &str) -> bool;
+    /// The connection a compare result belongs to; `None` once it is gone.
+    fn compare_connection(&self, compare_id: &str) -> Option<String>;
 
     async fn restore_plan(&self, req: RestorePlanRequest, path: &Path) -> EngineResult<RestorePlan>;
     fn restore_plan_keys(&self, req: &RestorePlanKeysRequest) -> EngineResult<RestorePlanKeysPage>;
     fn restore_select(&self, req: &RestoreSelectRequest) -> EngineResult<RestoreCounts>;
     async fn restore_run(&self, req: RestoreRunRequest) -> EngineResult<RestoreReport>;
     fn restore_discard(&self, plan_id: &str) -> bool;
+    /// The connection a restore plan belongs to; `None` once it is gone.
+    fn restore_plan_connection(&self, plan_id: &str) -> Option<String>;
 }

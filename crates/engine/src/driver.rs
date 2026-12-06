@@ -301,6 +301,10 @@ impl SnapshotPort for RespSession {
         self.engine.compare_discard(compare_id)
     }
 
+    fn compare_connection(&self, compare_id: &str) -> Option<String> {
+        self.engine.compare_connection(compare_id)
+    }
+
     async fn restore_plan(&self, req: RestorePlanRequest, path: &Path) -> EngineResult<RestorePlan> {
         self.engine.restore_plan(req, path).await
     }
@@ -319,5 +323,9 @@ impl SnapshotPort for RespSession {
 
     fn restore_discard(&self, plan_id: &str) -> bool {
         self.engine.restore_discard(plan_id)
+    }
+
+    fn restore_plan_connection(&self, plan_id: &str) -> Option<String> {
+        self.engine.restore_plan_connection(plan_id)
     }
 }

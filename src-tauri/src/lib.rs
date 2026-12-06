@@ -5,11 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use kh_app::activity::ActivityLog;
+use kh_app::App;
 use kh_engine::activity::ActivityEntry;
 use kh_engine::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
 use kh_engine::commands::{CommandCatalog, ServerCommands};
-use kh_engine::conn::{diagnose, DiagResult};
+use kh_engine::conn::DiagResult;
 use kh_engine::console::ConsoleInfo;
+use kh_engine::driver::RespDriver;
 use kh_engine::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
 use kh_engine::manager::{ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
 use kh_engine::profile::{ConnectionProfile, Secrets};
@@ -33,6 +36,9 @@ use ts_rs::TS;
 const MAIN_WINDOW: &str = "main";
 
 pub struct AppState {
+    /// Every store operation goes through the application facade.
+    app: Arc<App>,
+    /// Snapshot files only (library, export, import, checks); no store I/O.
     engine: Arc<Engine>,
     store: Arc<Store>,
     secrets: Arc<SecretStore>,
@@ -300,10 +306,7 @@ async fn connection_test(
     if let Some(sp) = sentinel_password.filter(|x| !x.is_empty()) {
         secrets.sentinel_password = Some(sp);
     }
-    if profile.topology != kh_engine::profile::Topology::Standalone {
-        return Ok(state.engine.diagnose_topology(profile, secrets).await);
-    }
-    Ok(diagnose(&profile, &secrets, &state.engine.known_hosts()).await)
+    state.app.diagnose(profile, secrets).await
 }
 
 #[tauri::command]
@@ -320,7 +323,7 @@ async fn connection_open(
         .blocking(move |s, _| s.get_profile(&pid).map_err(storage_err))
         .await?;
     let secrets = secrets_for(&state, &profile, password, None, trust_host_key).await?;
-    let info = state.engine.connect(profile, secrets).await?;
+    let info = state.app.connect(profile, secrets).await?;
     state
         .owners
         .lock()
@@ -336,14 +339,14 @@ async fn connection_open(
 fn connection_close(window: WebviewWindow, state: State<'_, AppState>, connection_id: String) -> CmdResult<bool> {
     state.check_owner(&window, &connection_id)?;
     state.owners.lock().unwrap().remove(&connection_id);
-    Ok(state.engine.disconnect(&connection_id))
+    Ok(state.app.disconnect(&connection_id))
 }
 
 #[tauri::command]
 fn connections_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Vec<SessionInfo>> {
     let owners = state.owners.lock().unwrap().clone();
     Ok(state
-        .engine
+        .app
         .sessions()
         .into_iter()
         .filter(|s| owners.get(&s.connection_id).is_some_and(|o| o == window.label()))
@@ -353,7 +356,7 @@ fn connections_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdRes
 #[tauri::command]
 async fn exec(window: WebviewWindow, state: State<'_, AppState>, req: ExecRequest) -> CmdResult<ExecResponse> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.exec(req).await
+    state.app.exec(req).await
 }
 
 #[tauri::command]
@@ -363,19 +366,19 @@ async fn pipeline(
     req: PipelineRequest,
 ) -> CmdResult<PipelineResponse> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.pipeline(req).await
+    state.app.pipeline(req).await
 }
 
 #[tauri::command]
 async fn keys_scan(window: WebviewWindow, state: State<'_, AppState>, req: ScanRequest) -> CmdResult<ScanPage> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.scan_page(req).await
+    state.app.keys_scan(req).await
 }
 
 #[tauri::command]
 async fn key_load(window: WebviewWindow, state: State<'_, AppState>, req: LoadRequest) -> CmdResult<KeyDetails> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.load_key(req).await
+    state.app.key_load(req).await
 }
 
 #[derive(Serialize, TS)]
@@ -396,7 +399,7 @@ async fn exec_script(
     text: String,
 ) -> CmdResult<Vec<ScriptItem>> {
     state.check_owner(&window, &connection_id)?;
-    let results = state.engine.exec_script(&request_id, &connection_id, db, &text).await?;
+    let results = state.app.exec_script(&request_id, &connection_id, db, &text).await?;
     Ok(results
         .into_iter()
         .map(|r| match r {
@@ -409,7 +412,7 @@ async fn exec_script(
 #[tauri::command]
 fn cancel(window: WebviewWindow, state: State<'_, AppState>, request_id: String) -> CmdResult<bool> {
     require_main(&window)?;
-    Ok(state.engine.cancel(&request_id))
+    Ok(state.app.cancel(&request_id))
 }
 
 /// UI settings only (layout, theme); never secrets.
@@ -461,7 +464,7 @@ async fn console_open(
     node: Option<String>,
 ) -> CmdResult<ConsoleInfo> {
     state.check_owner(&window, &connection_id)?;
-    let info = state.engine.console_open(&connection_id, db, node).await?;
+    let info = state.app.console_open(&connection_id, db, node).await?;
     own(&state, &window, &info.console_id);
     Ok(info)
 }
@@ -504,22 +507,21 @@ async fn console_exec(
         let (r, reset) = match &fan_out {
             Some(t @ (NodeTarget::AllPrimaries | NodeTarget::AllNodes)) => (
                 state
-                    .engine
-                    .exec_bytes(
-                        &format!("{request_id}#{i}"),
-                        &connection_id,
-                        Some(0),
-                        args,
-                        None,
-                        None,
-                        t,
-                    )
+                    .app
+                    .exec(ExecRequest {
+                        request_id: format!("{request_id}#{i}"),
+                        connection_id: connection_id.clone(),
+                        db: Some(0),
+                        args: args.iter().map(|a| Arg::from_bytes(a)).collect(),
+                        timeout_ms: None,
+                        target: Some(t.clone()),
+                    })
                     .await,
                 false,
             ),
             _ => {
                 state
-                    .engine
+                    .app
                     .console_exec(&console_id, &format!("{request_id}#{i}"), args, None)
                     .await
             }
@@ -539,7 +541,7 @@ async fn console_exec(
     }
     Ok(ConsoleRun {
         items,
-        info: state.engine.console_info(&console_id)?,
+        info: state.app.console_info(&console_id)?,
     })
 }
 
@@ -547,13 +549,13 @@ async fn console_exec(
 fn console_close(window: WebviewWindow, state: State<'_, AppState>, console_id: String) -> CmdResult<bool> {
     state.check_owner(&window, &console_id)?;
     state.owners.lock().unwrap().remove(&console_id);
-    Ok(state.engine.console_close(&console_id))
+    Ok(state.app.console_close(&console_id))
 }
 
 #[tauri::command]
 async fn pubsub_open(window: WebviewWindow, state: State<'_, AppState>, connection_id: String) -> CmdResult<String> {
     state.check_owner(&window, &connection_id)?;
-    let id = state.engine.pubsub_open(&connection_id, None).await?;
+    let id = state.app.pubsub_open(&connection_id, None).await?;
     own(&state, &window, &id);
     Ok(id)
 }
@@ -578,7 +580,7 @@ async fn pubsub_subscribe(
 ) -> CmdResult<()> {
     state.check_owner(&window, &pubsub_id)?;
     state
-        .engine
+        .app
         .pubsub_subscribe(&pubsub_id, args_bytes(channels)?, args_bytes(patterns)?, subscribe)
         .await
 }
@@ -591,20 +593,20 @@ fn pubsub_poll(
     after_seq: f64,
 ) -> CmdResult<PubSubPoll> {
     state.check_owner(&window, &pubsub_id)?;
-    state.engine.pubsub_poll(&pubsub_id, after_seq, 2000)
+    state.app.pubsub_poll(&pubsub_id, after_seq, 2000)
 }
 
 #[tauri::command]
 fn pubsub_close(window: WebviewWindow, state: State<'_, AppState>, pubsub_id: String) -> CmdResult<bool> {
     state.check_owner(&window, &pubsub_id)?;
     state.owners.lock().unwrap().remove(&pubsub_id);
-    Ok(state.engine.pubsub_close(&pubsub_id))
+    Ok(state.app.pubsub_close(&pubsub_id))
 }
 
 #[tauri::command]
 async fn topology(window: WebviewWindow, state: State<'_, AppState>, connection_id: String) -> CmdResult<TopologyInfo> {
     state.check_owner(&window, &connection_id)?;
-    state.engine.topology(&connection_id).await
+    state.app.topology(&connection_id).await
 }
 
 #[tauri::command]
@@ -614,21 +616,21 @@ async fn sentinel_failover(
     connection_id: String,
 ) -> CmdResult<String> {
     state.check_owner(&window, &connection_id)?;
-    state.engine.sentinel_failover(&connection_id).await
+    state.app.failover(&connection_id).await
 }
 
 /// Preview of a bulk operation: every key matching the pattern (stored as a plan).
 #[tauri::command]
 async fn bulk_plan(window: WebviewWindow, state: State<'_, AppState>, req: BulkPlanRequest) -> CmdResult<BulkPlan> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.bulk_plan(req).await
+    state.app.bulk_plan(req).await
 }
 
 /// Runs an action on the keys of a plan (once). Cancel with `cancel(request_id)`.
 #[tauri::command]
 async fn bulk_run(window: WebviewWindow, state: State<'_, AppState>, req: BulkRunRequest) -> CmdResult<BulkReport> {
     state.check_owner(&window, &req.connection_id)?;
-    state.engine.bulk_run(req).await
+    state.app.bulk_run(req).await
 }
 
 #[tauri::command]
@@ -638,13 +640,13 @@ fn bulk_progress(
     request_id: String,
 ) -> CmdResult<Option<BulkProgress>> {
     require_main(&window)?;
-    Ok(state.engine.bulk_progress(&request_id))
+    Ok(state.app.bulk_progress(&request_id))
 }
 
 #[tauri::command]
 fn bulk_discard(window: WebviewWindow, state: State<'_, AppState>, plan_id: String) -> CmdResult<bool> {
     require_main(&window)?;
-    Ok(state.engine.bulk_discard(&plan_id))
+    Ok(state.app.bulk_discard(&plan_id))
 }
 
 /// Command catalog of an open connection. Without `refresh`, the session's
@@ -658,13 +660,13 @@ async fn catalog_get(
     refresh: bool,
 ) -> CmdResult<CommandCatalog> {
     state.check_owner(&window, &connection_id)?;
-    let engine = state.engine.clone();
+    let app = state.app.clone();
     if !refresh {
-        if let Some(c) = engine.current_catalog(&connection_id)? {
+        if let Some(c) = app.catalog_current(&connection_id)? {
             return Ok(c);
         }
     }
-    let identity = engine.catalog_identity(&connection_id)?;
+    let identity = app.catalog_identity(&connection_id)?;
     let mut warnings = vec![];
     let cached: Option<ServerCommands> = match (&identity, refresh) {
         (Some(id), false) => {
@@ -680,7 +682,7 @@ async fn catalog_get(
     };
     let (server, from_cache) = match cached {
         Some(c) => (Some(c), true),
-        None => match engine.fetch_server_commands(&connection_id).await {
+        None => match app.catalog_fetch(&connection_id).await {
             Ok(fresh) => {
                 if let Some(id) = identity {
                     let profile_id = id.split('|').next().unwrap_or_default().to_string();
@@ -702,7 +704,7 @@ async fn catalog_get(
             }
         },
     };
-    engine.build_catalog(&connection_id, server, from_cache, warnings).await
+    app.catalog_build(&connection_id, server, from_cache, warnings).await
 }
 
 #[tauri::command]
@@ -713,7 +715,7 @@ fn activity_since(
     after_seq: f64,
 ) -> CmdResult<Vec<ActivityEntry>> {
     require_main(&window)?;
-    Ok(state.engine.activity.since(after_seq, connection_id.as_deref(), 2000))
+    Ok(state.app.activity.since(after_seq, connection_id.as_deref(), 2000))
 }
 
 #[tauri::command]
@@ -1076,7 +1078,7 @@ async fn snapshot_capture(
     req: CaptureRequest,
 ) -> CmdResult<SnapshotSummary> {
     state.check_owner(&window, &req.connection_id)?;
-    let mut summary = state.engine.snapshot_capture(req, &state.snap_dir).await?;
+    let mut summary = state.app.snapshot_capture(req, &state.snap_dir).await?;
     summary.source_profile_exists = true;
     let row = summary.clone();
     let path = snapshot_file(&state, &row)?;
@@ -1097,7 +1099,11 @@ fn snapshot_progress(
     request_id: String,
 ) -> CmdResult<Option<JobProgress>> {
     require_main(&window)?;
-    Ok(state.engine.snapshot_progress(&request_id))
+    // Jobs on a connection (capture, compare, restore), else file jobs.
+    Ok(state
+        .app
+        .snapshot_progress(&request_id)
+        .or_else(|| state.engine.snapshot_progress(&request_id)))
 }
 
 /// A file name for the save dialog: the snapshot name without characters
@@ -1344,7 +1350,7 @@ async fn snapshot_compare(
         .engine
         .snapshot_verify(&req.request_id, &path, &row.file_hash)
         .await?;
-    state.engine.snapshot_compare(req, &path).await
+    state.app.compare(req, &path).await
 }
 
 #[tauri::command]
@@ -1356,10 +1362,10 @@ fn compare_keys(
     check_owner_of(
         &state,
         &window,
-        state.engine.compare_connection(&req.compare_id),
+        state.app.compare_connection(&req.compare_id),
         "compare",
     )?;
-    state.engine.compare_keys(&req)
+    state.app.compare_keys(&req)
 }
 
 #[tauri::command]
@@ -1369,17 +1375,17 @@ async fn compare_key(
     compare_id: String,
     key: Arg,
 ) -> CmdResult<KeyDiff> {
-    check_owner_of(&state, &window, state.engine.compare_connection(&compare_id), "compare")?;
-    state.engine.compare_key(&compare_id, key).await
+    check_owner_of(&state, &window, state.app.compare_connection(&compare_id), "compare")?;
+    state.app.compare_key(&compare_id, key).await
 }
 
 #[tauri::command]
 fn compare_discard(window: WebviewWindow, state: State<'_, AppState>, compare_id: String) -> CmdResult<bool> {
-    match state.engine.compare_connection(&compare_id) {
+    match state.app.compare_connection(&compare_id) {
         Some(c) => state.check_owner(&window, &c)?,
         None => return Ok(false),
     }
-    Ok(state.engine.compare_discard(&compare_id))
+    Ok(state.app.compare_discard(&compare_id))
 }
 
 /// Builds the exact restore plan. Undo mode (`undo_of`) only for
@@ -1392,12 +1398,7 @@ async fn restore_plan(
 ) -> CmdResult<RestorePlan> {
     state.check_owner(&window, &req.connection_id)?;
     if let Some(o) = &req.only {
-        check_owner_of(
-            &state,
-            &window,
-            state.engine.compare_connection(&o.compare_id),
-            "compare",
-        )?;
+        check_owner_of(&state, &window, state.app.compare_connection(&o.compare_id), "compare")?;
     }
     let (row, path) = snapshot_source(&state, req.snapshot_id.clone()).await?;
     if let Some(u) = &req.undo_of {
@@ -1412,7 +1413,7 @@ async fn restore_plan(
         .engine
         .snapshot_verify(&req.request_id, &path, &row.file_hash)
         .await?;
-    state.engine.restore_plan(req, &path).await
+    state.app.restore_plan(req, &path).await
 }
 
 #[tauri::command]
@@ -1424,10 +1425,10 @@ fn restore_plan_keys(
     check_owner_of(
         &state,
         &window,
-        state.engine.restore_plan_connection(&req.plan_id),
+        state.app.restore_plan_connection(&req.plan_id),
         "preview",
     )?;
-    state.engine.restore_plan_keys(&req)
+    state.app.restore_plan_keys(&req)
 }
 
 #[tauri::command]
@@ -1439,10 +1440,10 @@ fn restore_select(
     check_owner_of(
         &state,
         &window,
-        state.engine.restore_plan_connection(&req.plan_id),
+        state.app.restore_plan_connection(&req.plan_id),
         "preview",
     )?;
-    state.engine.restore_select(&req)
+    state.app.restore_select(&req)
 }
 
 /// Runs the plan once. Progress: `snapshot_progress`
@@ -1457,16 +1458,16 @@ async fn restore_run(
     if let Some(id) = &req.undo_snapshot_id {
         snapshot_entry(&state, id.clone()).await?;
     }
-    state.engine.restore_run(req).await
+    state.app.restore_run(req).await
 }
 
 #[tauri::command]
 fn restore_discard(window: WebviewWindow, state: State<'_, AppState>, plan_id: String) -> CmdResult<bool> {
-    match state.engine.restore_plan_connection(&plan_id) {
+    match state.app.restore_plan_connection(&plan_id) {
         Some(c) => state.check_owner(&window, &c)?,
         None => return Ok(false),
     }
-    Ok(state.engine.restore_discard(&plan_id))
+    Ok(state.app.restore_discard(&plan_id))
 }
 
 /// Deletes the automatic snapshots beyond the retention limits (never `keep_id`).
@@ -1502,7 +1503,7 @@ async fn undo_capture(
     let settings = state
         .blocking(|s, _| s.snapshot_settings().map_err(storage_err))
         .await?;
-    let mut r = state.engine.undo_capture(req, &settings, &state.snap_dir).await?;
+    let mut r = state.app.undo_capture(req, &settings, &state.snap_dir).await?;
     if let Some(s) = r.snapshot.as_mut() {
         s.source_profile_exists = true;
         let row = s.clone();
@@ -1534,9 +1535,14 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir().map_err(|e| format!("no app data dir: {e}"))?;
             let store = Store::open(&dir.join("keyharbor.sqlite"))?;
-            let engine = Engine::new();
+            // Composition root: the application, its shared activity log, and
+            // one driver per kind of store.
+            let activity = Arc::new(ActivityLog::default());
+            let engine = Arc::new(Engine::with_activity(activity.clone()));
             // Confirmed SSH host keys live here; ~/.ssh/known_hosts is only read.
             engine.set_known_hosts_file(dir.join("known_hosts"));
+            let mut application = App::new(activity);
+            application.register(Arc::new(RespDriver::new(engine.clone())));
             let snap_dir = dir.join("snapshots");
             if let Err(e) = snap::ensure_private_dir(&snap_dir) {
                 tracing::warn!("snapshot folder: {}", e.message);
@@ -1548,7 +1554,8 @@ pub fn run() {
             }
             tracing::info!(data_dir = %dir.display(), "storage ready");
             app.manage(AppState {
-                engine: Arc::new(engine),
+                app: Arc::new(application),
+                engine,
                 store: Arc::new(store),
                 secrets: Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop")))),
                 owners: Mutex::new(HashMap::new()),
@@ -1572,7 +1579,7 @@ pub fn run() {
                     .collect();
                 for id in owned {
                     state.owners.lock().unwrap().remove(&id);
-                    state.engine.disconnect(&id);
+                    state.app.disconnect(&id);
                 }
             }
         })

@@ -43,6 +43,13 @@ pub enum Arg {
 }
 
 impl Arg {
+    /// Exact bytes, sent as Base64.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        Arg::Bytes {
+            b64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        }
+    }
+
     pub fn into_bytes(self) -> Result<Vec<u8>, base64::DecodeError> {
         match self {
             Arg::Text { text } => Ok(text.into_bytes()),

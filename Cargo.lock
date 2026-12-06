@@ -2495,6 +2495,7 @@ dependencies = [
 name = "keyharbor"
 version = "0.4.1"
 dependencies = [
+ "kh-app",
  "kh-engine",
  "kh-storage",
  "serde",

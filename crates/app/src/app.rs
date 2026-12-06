@@ -391,9 +391,10 @@ impl App {
         Ok(summary)
     }
 
-    /// The connection a compare result was made on.
+    /// The connection a compare result was made on; `None` once it is gone.
     pub fn compare_connection(&self, compare_id: &str) -> Option<String> {
-        self.connection_of(Handle::Compare, compare_id)
+        let s = self.session_of(Handle::Compare, compare_id, "compare result").ok()?;
+        s.snapshots()?.compare_connection(compare_id)
     }
 
     pub fn compare_keys(&self, req: &CompareKeysRequest) -> EngineResult<CompareKeysPage> {
@@ -429,9 +430,10 @@ impl App {
         Ok(plan)
     }
 
-    /// The connection a restore plan was made for.
+    /// The connection a restore plan was made for; `None` once it is gone.
     pub fn restore_plan_connection(&self, plan_id: &str) -> Option<String> {
-        self.connection_of(Handle::RestorePlan, plan_id)
+        let s = self.session_of(Handle::RestorePlan, plan_id, "restore plan").ok()?;
+        s.snapshots()?.restore_plan_connection(plan_id)
     }
 
     pub fn restore_plan_keys(&self, req: &RestorePlanKeysRequest) -> EngineResult<RestorePlanKeysPage> {

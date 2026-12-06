@@ -13,6 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+kh-app = { path = "../crates/app" }
 kh-engine = { path = "../crates/engine" }
 kh-storage = { path = "../crates/storage" }
 serde = { version = "1.0.229", features = ["derive"] }
