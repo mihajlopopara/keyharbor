@@ -1,23 +1,23 @@
-## What's new in 0.4.1
+## What's new in 0.5.0
 
-**Bulk actions on keys**
-- Right-click a key folder (or use its ⋯ button), or use the toolbar while searching: **Delete**, **Set TTL** or **Remove TTL** for every matching key.
-- A preview first finds every matching key on the server (all primaries on Cluster) and shows the count, types and samples. Only those exact keys are changed: keys created after the preview are never touched, and keys that vanished are reported as already gone.
-- Progress bar, **Stop** (finishes the current batch, then halts) and a report of what was done, skipped or failed.
-- On production connections you type the number of keys to confirm. Read-only connections can't run bulk changes.
+**Snapshots**
+- Capture a whole database, a key folder, the keys matching a search, or one key into a snapshot file in your library (Snapshots tab, the camera buttons, or ⌘⇧S / Ctrl+Shift+S).
+- Browse a snapshot's keys and values without touching the server, rename it, add a note, export it (KeyHarbor file, Redis commands for `redis-cli --pipe`, or NDJSON) and import snapshot files.
+- **Compare** a snapshot with a live database: what's identical, changed, only in the snapshot or only live, down to single elements.
+- **Restore** with an exact preview first: missing keys only, overwrite, or mirror (also deletes keys that weren't in the snapshot), with control over TTLs. Production restores ask you to type the key count.
+- **Undo copies**: before a bulk change, a key delete or a restore, KeyHarbor can save what is about to change, so you can put it back. Limits for how many copies to keep are in Settings.
 
-**Key tree**
-- Folders and keys now form a real tree: rows start at the left edge, each level is indented with guide lines, and a key's type sits beside its name.
+**More kinds of stores**
+- **Valkey** and **Dragonfly** are recognised and tested alongside Redis.
+- **Upstash (REST API)**: choose *Upstash REST* as the store in the connection form, enter the REST host and token.
+- **Memcached**: choose *Memcached*, enter host and port. Values are strings with an expiry; keys are listed from what the server holds in memory.
+- Each connection shows only what its store can do: tabs, value types, bulk actions and snapshot buttons follow the store.
 
-**Live TTLs**
-- TTLs count down every second in the key list and in the open key, show **expired** at zero, and the open key is re-read when it expires.
+**Sentinel**
+- Writes are checked with the Sentinels before they are sent, so nothing is written to an old master during a failover; you're told to try again instead.
 
-**Sorted-set scores as dates**
-- "Score as" **Auto / Number / Date (s) / Date (ms)**: Unix timestamps (seconds or milliseconds) are shown as local dates with "in 5m" / "3h ago". The raw score stays on hover and is what you edit.
-
-**Connection folders**
-- New folder button (empty folders are kept), rename, delete empty folders.
-- Drag to reorder folders and connections, and to move connections into or out of folders. Connections without a folder sit at the top level.
+**Key editor**
+- Edits stay safe against concurrent changes on every store: if a value changed on the server since you loaded it, you are told instead of overwriting it.
 
 ## Downloads
 
