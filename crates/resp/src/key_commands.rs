@@ -11,6 +11,7 @@ use redis::Value;
 use crate::command::{CommandOutcome, Element, ElementRef, KeyCommand, KeyCommandResult};
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::Engine;
+use crate::pipe::{RespPipe, SessionPipe};
 use crate::value::Arg;
 
 /// ARGV: expected, new. Keeps the TTL.
@@ -211,60 +212,65 @@ impl Engine {
         db: Option<u32>,
         command: KeyCommand,
     ) -> EngineResult<KeyCommandResult> {
-        command.validate()?;
-        let started = Instant::now();
-        let outcome = match &command {
-            KeyCommand::Create { key, first, ttl_s } if !matches!(first, Element::String { .. }) => {
-                // Two steps, as without Lua there is no atomic "create unless
-                // it exists" for collections: a key created in between is
-                // extended, not replaced.
-                let k = bytes(key)?;
-                let exists = self
-                    .run_all(
-                        &format!("{request_id}#0"),
-                        connection_id,
-                        db,
-                        vec![cmd(&[b"EXISTS", &k])],
-                    )
-                    .await?;
-                if matches!(exists.first(), Some(Value::Int(1..))) {
-                    CommandOutcome::KeyExists
-                } else {
-                    let mut cmds = vec![add(&k, first)?];
-                    if let Some(s) = ttl_s {
-                        cmds.push(cmd(&[b"EXPIRE", &k, &whole(*s)]));
-                    }
-                    self.run_all(&format!("{request_id}#1"), connection_id, db, cmds)
-                        .await?;
-                    CommandOutcome::Applied
-                }
-            }
-            _ => {
-                let p = plan(&command)?;
-                let replies = self.run_all(request_id, connection_id, db, p.cmds).await?;
-                let last = replies
-                    .last()
-                    .ok_or_else(|| EngineError::new(ErrorKind::Internal, "no reply"))?;
-                outcome(p.read, last)?
-            }
+        let pipe = SessionPipe {
+            engine: self,
+            connection_id,
         };
-        Ok(KeyCommandResult {
-            outcome,
-            duration_ms: started.elapsed().as_secs_f64() * 1000.0,
-        })
+        apply_on(&pipe, request_id, db, command).await
     }
+}
 
-    /// Runs `cmds` in order and returns their replies, or the first error.
-    async fn run_all(
-        &self,
-        request_id: &str,
-        connection_id: &str,
-        db: Option<u32>,
-        cmds: Vec<Vec<Vec<u8>>>,
-    ) -> EngineResult<Vec<Value>> {
-        let (replies, _) = self.pipeline_raw(request_id, connection_id, db, &cmds, None).await?;
-        replies.into_iter().collect()
-    }
+/// Applies one key command through any RESP pipe.
+pub async fn apply_on(
+    pipe: &dyn RespPipe,
+    request_id: &str,
+    db: Option<u32>,
+    command: KeyCommand,
+) -> EngineResult<KeyCommandResult> {
+    command.validate()?;
+    let started = Instant::now();
+    let outcome = match &command {
+        KeyCommand::Create { key, first, ttl_s } if !matches!(first, Element::String { .. }) => {
+            // Two steps, as without Lua there is no atomic "create unless
+            // it exists" for collections: a key created in between is
+            // extended, not replaced.
+            let k = bytes(key)?;
+            let exists = run_all(pipe, &format!("{request_id}#0"), db, vec![cmd(&[b"EXISTS", &k])]).await?;
+            if matches!(exists.first(), Some(Value::Int(1..))) {
+                CommandOutcome::KeyExists
+            } else {
+                let mut cmds = vec![add(&k, first)?];
+                if let Some(s) = ttl_s {
+                    cmds.push(cmd(&[b"EXPIRE", &k, &whole(*s)]));
+                }
+                run_all(pipe, &format!("{request_id}#1"), db, cmds).await?;
+                CommandOutcome::Applied
+            }
+        }
+        _ => {
+            let p = plan(&command)?;
+            let replies = run_all(pipe, request_id, db, p.cmds).await?;
+            let last = replies
+                .last()
+                .ok_or_else(|| EngineError::new(ErrorKind::Internal, "no reply"))?;
+            outcome(p.read, last)?
+        }
+    };
+    Ok(KeyCommandResult {
+        outcome,
+        duration_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
+}
+
+/// Runs `cmds` in order and returns their replies, or the first error.
+async fn run_all(
+    pipe: &dyn RespPipe,
+    request_id: &str,
+    db: Option<u32>,
+    cmds: Vec<Vec<Vec<u8>>>,
+) -> EngineResult<Vec<Value>> {
+    let (replies, _) = pipe.send(request_id, db, &cmds, None).await?;
+    replies.into_iter().collect()
 }
 
 #[cfg(test)]

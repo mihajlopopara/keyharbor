@@ -14,7 +14,7 @@ use redis::Value;
 use crate::activity::RecordCommands;
 use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::manager::Engine;
-use crate::slot::key_slot;
+use crate::pipe::{RespPipe, SessionPipe};
 use crate::topology::PipelineRoute;
 use crate::value::{fmt_double, Blob};
 
@@ -82,323 +82,312 @@ impl Engine {
         if let Some(con) = self.cluster_conn(&req.connection_id)? {
             return self.cluster_scan_page(req, con).await;
         }
-        let mut scan: Vec<Vec<u8>> = vec![b"SCAN".to_vec(), req.cursor.clone().into_bytes()];
-        if let Some(p) = req.pattern {
-            let p = p
-                .into_bytes()
-                .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid pattern: {e}")))?;
-            if !p.is_empty() {
-                scan.push(b"MATCH".to_vec());
-                scan.push(p);
-            }
-        }
-        scan.push(b"COUNT".to_vec());
-        scan.push(req.count.clamp(1, MAX_PAGE).to_string().into_bytes());
-        if let Some(t) = req.type_filter.filter(|t| !t.is_empty()) {
-            scan.push(b"TYPE".to_vec());
-            scan.push(t.into_bytes());
-        }
-
-        let (mut res, d1) = self
-            .pipeline_raw(
-                &format!("{}#scan", req.request_id),
-                &req.connection_id,
-                req.db,
-                &[scan],
-                None,
-            )
-            .await?;
-        let reply = res.pop().ok_or_else(|| protocol("empty SCAN reply"))??;
-        let parts = items(&reply).ok_or_else(|| protocol("SCAN reply is not an array"))?;
-        let cursor = parts
-            .first()
-            .and_then(string_of)
-            .ok_or_else(|| protocol("SCAN reply has no cursor"))?;
-        let keys: Vec<Vec<u8>> = parts
-            .get(1)
-            .and_then(items)
-            .map(|ks| ks.iter().filter_map(bytes_of).collect())
-            .unwrap_or_default();
-
-        let mut meta = Vec::with_capacity(keys.len() * 2);
-        for k in &keys {
-            meta.push(vec![b"TYPE".to_vec(), k.clone()]);
-            meta.push(vec![b"PTTL".to_vec(), k.clone()]);
-        }
-        let (meta_res, d2) = self
-            .pipeline_raw(
-                &format!("{}#meta", req.request_id),
-                &req.connection_id,
-                req.db,
-                &meta,
-                None,
-            )
-            .await?;
-        let mut it = meta_res.into_iter();
-        let entries = keys
-            .into_iter()
-            .map(|k| {
-                let t = it
-                    .next()
-                    .and_then(|r| r.ok())
-                    .and_then(|v| string_of(&v))
-                    .filter(|t| t != "none");
-                let ttl = it.next().and_then(|r| r.ok()).and_then(|v| int_of(&v)).unwrap_or(-2);
-                KeyEntry {
-                    key: Blob::from_bytes(&k, MAX_KEY_BYTES),
-                    key_type: t,
-                    ttl_ms: ttl as f64,
-                    node: None,
-                }
-            })
-            .collect();
-        Ok(ScanPage {
-            complete: cursor == "0",
-            cursor,
-            keys: entries,
-            duration_ms: d1 + d2,
-            topology_changed: false,
-        })
+        let pipe = SessionPipe {
+            engine: self,
+            connection_id: &req.connection_id.clone(),
+        };
+        scan_page_on(&pipe, req).await
     }
 
     pub async fn load_key(&self, req: LoadRequest) -> EngineResult<KeyDetails> {
-        let key = req
-            .key
-            .clone()
+        let pipe = SessionPipe {
+            engine: self,
+            connection_id: &req.connection_id.clone(),
+        };
+        load_key_on(&pipe, req).await
+    }
+}
+
+/// One page of keys with their type and TTL, from a store without Cluster
+/// routing.
+pub async fn scan_page_on(pipe: &dyn RespPipe, req: ScanRequest) -> EngineResult<ScanPage> {
+    let mut scan: Vec<Vec<u8>> = vec![b"SCAN".to_vec(), req.cursor.clone().into_bytes()];
+    if let Some(p) = req.pattern {
+        let p = p
             .into_bytes()
-            .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid key: {e}")))?;
-        let limit = req.limit.clamp(1, MAX_PAGE) as i64;
-        let max = (req.max_bytes.max(16)) as usize;
-        let k = || key.clone();
-        let rid = |s: &str| format!("{}#{s}", req.request_id);
+            .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid pattern: {e}")))?;
+        if !p.is_empty() {
+            scan.push(b"MATCH".to_vec());
+            scan.push(p);
+        }
+    }
+    scan.push(b"COUNT".to_vec());
+    scan.push(req.count.clamp(1, MAX_PAGE).to_string().into_bytes());
+    if let Some(t) = req.type_filter.filter(|t| !t.is_empty()) {
+        scan.push(b"TYPE".to_vec());
+        scan.push(t.into_bytes());
+    }
 
-        // Two attempts: if the type changes between the steps, read again.
-        for _ in 0..2 {
-            let head = vec![
-                vec![b"TYPE".to_vec(), k()],
-                vec![b"PTTL".to_vec(), k()],
-                vec![b"OBJECT".to_vec(), b"ENCODING".to_vec(), k()],
-                vec![b"MEMORY".to_vec(), b"USAGE".to_vec(), k()],
-            ];
-            let (h, d1) = self
-                .pipeline_raw_routed(
-                    &rid("head"),
-                    &req.connection_id,
-                    req.db,
-                    &head,
-                    None,
-                    PipelineRoute::Slot(key_slot(&key)),
-                )
-                .await?;
-            let mut h = h.into_iter();
-            let key_type = h.next().unwrap()?.as_string_lossy();
-            let ttl_ms = h.next().unwrap().ok().as_ref().and_then(int_of).unwrap_or(-2) as f64;
-            let encoding = h.next().unwrap().ok().as_ref().and_then(string_of);
-            let memory_bytes = h.next().unwrap().ok().as_ref().and_then(int_of).map(|m| m as f64);
+    let (mut res, d1) = pipe
+        .send(&format!("{}#scan", req.request_id), req.db, &[scan], None)
+        .await?;
+    let reply = res.pop().ok_or_else(|| protocol("empty SCAN reply"))??;
+    let parts = items(&reply).ok_or_else(|| protocol("SCAN reply is not an array"))?;
+    let cursor = parts
+        .first()
+        .and_then(string_of)
+        .ok_or_else(|| protocol("SCAN reply has no cursor"))?;
+    let keys: Vec<Vec<u8>> = parts
+        .get(1)
+        .and_then(items)
+        .map(|ks| ks.iter().filter_map(bytes_of).collect())
+        .unwrap_or_default();
 
-            let blob = |b: &[u8]| Blob::from_bytes(b, max);
-            let base = |len, value, d| KeyDetails {
-                key: Blob::from_bytes(&key, MAX_KEY_BYTES),
-                key_type: key_type.clone(),
-                ttl_ms,
-                len,
-                encoding: encoding.clone(),
-                memory_bytes,
-                value,
-                duration_ms: d1 + d,
-            };
-            if key_type == "none" {
-                return Ok(base(None, KeyValue::Missing, 0.0));
+    let mut meta = Vec::with_capacity(keys.len() * 2);
+    for k in &keys {
+        meta.push(vec![b"TYPE".to_vec(), k.clone()]);
+        meta.push(vec![b"PTTL".to_vec(), k.clone()]);
+    }
+    let (meta_res, d2) = pipe
+        .send(&format!("{}#meta", req.request_id), req.db, &meta, None)
+        .await?;
+    let mut it = meta_res.into_iter();
+    let entries = keys
+        .into_iter()
+        .map(|k| {
+            let t = it
+                .next()
+                .and_then(|r| r.ok())
+                .and_then(|v| string_of(&v))
+                .filter(|t| t != "none");
+            let ttl = it.next().and_then(|r| r.ok()).and_then(|v| int_of(&v)).unwrap_or(-2);
+            KeyEntry {
+                key: Blob::from_bytes(&k, MAX_KEY_BYTES),
+                key_type: t,
+                ttl_ms: ttl as f64,
+                node: None,
             }
-            let start: i64 = req.cursor.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0);
-            let cursor = req.cursor.clone().unwrap_or_else(|| "0".into());
-            let n = limit.to_string().into_bytes();
-            let cmds: Vec<Vec<Vec<u8>>> = match key_type.as_str() {
-                "string" => vec![
-                    vec![b"STRLEN".to_vec(), k()],
-                    vec![
-                        b"GETRANGE".to_vec(),
-                        k(),
-                        b"0".to_vec(),
-                        (max as i64 - 1).to_string().into_bytes(),
-                    ],
+        })
+        .collect();
+    Ok(ScanPage {
+        complete: cursor == "0",
+        cursor,
+        keys: entries,
+        duration_ms: d1 + d2,
+        topology_changed: false,
+    })
+}
+
+/// A key's type, TTL and a bounded page of its value.
+pub async fn load_key_on(pipe: &dyn RespPipe, req: LoadRequest) -> EngineResult<KeyDetails> {
+    let key = req
+        .key
+        .clone()
+        .into_bytes()
+        .map_err(|e| EngineError::new(ErrorKind::InvalidInput, format!("invalid key: {e}")))?;
+    let limit = req.limit.clamp(1, MAX_PAGE) as i64;
+    let max = (req.max_bytes.max(16)) as usize;
+    let k = || key.clone();
+    let rid = |s: &str| format!("{}#{s}", req.request_id);
+
+    // Two attempts: if the type changes between the steps, read again.
+    for _ in 0..2 {
+        let head = vec![
+            vec![b"TYPE".to_vec(), k()],
+            vec![b"PTTL".to_vec(), k()],
+            vec![b"OBJECT".to_vec(), b"ENCODING".to_vec(), k()],
+            vec![b"MEMORY".to_vec(), b"USAGE".to_vec(), k()],
+        ];
+        let (h, d1) = pipe.send(&rid("head"), req.db, &head, Some(&key)).await?;
+        let mut h = h.into_iter();
+        let key_type = h.next().unwrap()?.as_string_lossy();
+        let ttl_ms = h.next().unwrap().ok().as_ref().and_then(int_of).unwrap_or(-2) as f64;
+        let encoding = h.next().unwrap().ok().as_ref().and_then(string_of);
+        let memory_bytes = h.next().unwrap().ok().as_ref().and_then(int_of).map(|m| m as f64);
+
+        let blob = |b: &[u8]| Blob::from_bytes(b, max);
+        let base = |len, value, d| KeyDetails {
+            key: Blob::from_bytes(&key, MAX_KEY_BYTES),
+            key_type: key_type.clone(),
+            ttl_ms,
+            len,
+            encoding: encoding.clone(),
+            memory_bytes,
+            value,
+            duration_ms: d1 + d,
+        };
+        if key_type == "none" {
+            return Ok(base(None, KeyValue::Missing, 0.0));
+        }
+        let start: i64 = req.cursor.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0);
+        let cursor = req.cursor.clone().unwrap_or_else(|| "0".into());
+        let n = limit.to_string().into_bytes();
+        let cmds: Vec<Vec<Vec<u8>>> = match key_type.as_str() {
+            "string" => vec![
+                vec![b"STRLEN".to_vec(), k()],
+                vec![
+                    b"GETRANGE".to_vec(),
+                    k(),
+                    b"0".to_vec(),
+                    (max as i64 - 1).to_string().into_bytes(),
                 ],
-                "hash" => vec![
-                    vec![b"HLEN".to_vec(), k()],
+            ],
+            "hash" => vec![
+                vec![b"HLEN".to_vec(), k()],
+                vec![
+                    b"HSCAN".to_vec(),
+                    k(),
+                    cursor.clone().into_bytes(),
+                    b"COUNT".to_vec(),
+                    n.clone(),
+                ],
+            ],
+            "list" => vec![
+                vec![b"LLEN".to_vec(), k()],
+                vec![
+                    b"LRANGE".to_vec(),
+                    k(),
+                    start.to_string().into_bytes(),
+                    (start + limit - 1).to_string().into_bytes(),
+                ],
+            ],
+            "set" => vec![
+                vec![b"SCARD".to_vec(), k()],
+                vec![
+                    b"SSCAN".to_vec(),
+                    k(),
+                    cursor.clone().into_bytes(),
+                    b"COUNT".to_vec(),
+                    n.clone(),
+                ],
+            ],
+            "zset" => vec![
+                vec![b"ZCARD".to_vec(), k()],
+                vec![
+                    b"ZRANGE".to_vec(),
+                    k(),
+                    start.to_string().into_bytes(),
+                    (start + limit - 1).to_string().into_bytes(),
+                    b"WITHSCORES".to_vec(),
+                ],
+            ],
+            "stream" => {
+                // Newest first; continue strictly before the last id seen.
+                let end = match &req.cursor {
+                    Some(id) => format!("({id}").into_bytes(),
+                    None => b"+".to_vec(),
+                };
+                vec![
+                    vec![b"XLEN".to_vec(), k()],
                     vec![
-                        b"HSCAN".to_vec(),
+                        b"XREVRANGE".to_vec(),
                         k(),
-                        cursor.clone().into_bytes(),
+                        end,
+                        b"-".to_vec(),
                         b"COUNT".to_vec(),
                         n.clone(),
                     ],
-                ],
-                "list" => vec![
-                    vec![b"LLEN".to_vec(), k()],
-                    vec![
-                        b"LRANGE".to_vec(),
-                        k(),
-                        start.to_string().into_bytes(),
-                        (start + limit - 1).to_string().into_bytes(),
-                    ],
-                ],
-                "set" => vec![
-                    vec![b"SCARD".to_vec(), k()],
-                    vec![
-                        b"SSCAN".to_vec(),
-                        k(),
-                        cursor.clone().into_bytes(),
-                        b"COUNT".to_vec(),
-                        n.clone(),
-                    ],
-                ],
-                "zset" => vec![
-                    vec![b"ZCARD".to_vec(), k()],
-                    vec![
-                        b"ZRANGE".to_vec(),
-                        k(),
-                        start.to_string().into_bytes(),
-                        (start + limit - 1).to_string().into_bytes(),
-                        b"WITHSCORES".to_vec(),
-                    ],
-                ],
-                "stream" => {
-                    // Newest first; continue strictly before the last id seen.
-                    let end = match &req.cursor {
-                        Some(id) => format!("({id}").into_bytes(),
-                        None => b"+".to_vec(),
-                    };
-                    vec![
-                        vec![b"XLEN".to_vec(), k()],
-                        vec![
-                            b"XREVRANGE".to_vec(),
-                            k(),
-                            end,
-                            b"-".to_vec(),
-                            b"COUNT".to_vec(),
-                            n.clone(),
-                        ],
-                    ]
-                }
-                other => {
-                    return Ok(base(
-                        None,
-                        KeyValue::Other {
-                            type_name: other.to_string(),
-                        },
-                        0.0,
-                    ));
-                }
-            };
-            let (r, d2) = self
-                .pipeline_raw_routed(
-                    &rid("body"),
-                    &req.connection_id,
-                    req.db,
-                    &cmds,
-                    None,
-                    PipelineRoute::Slot(key_slot(&key)),
-                )
-                .await?;
-            let mut r = r.into_iter();
-            let len = r.next().unwrap();
-            let body = r.next().unwrap();
-            match (&len, &body) {
-                (Err(e), _) | (_, Err(e)) if e.kind == ErrorKind::WrongType => continue, // type changed; retry
-                _ => {}
+                ]
             }
-            let len = len?;
-            let body = body?;
-            let len_n = int_of(&len).map(|x| x as f64);
-            let value = match key_type.as_str() {
-                "string" => KeyValue::String {
-                    value: {
-                        let b = bytes_of(&body).unwrap_or_default();
-                        let total = len_n.unwrap_or(b.len() as f64) as usize;
-                        Blob {
-                            truncated: b.len() < total,
-                            len: total,
-                            ..blob(&b)
-                        }
+            other => {
+                return Ok(base(
+                    None,
+                    KeyValue::Other {
+                        type_name: other.to_string(),
                     },
-                },
-                "hash" | "set" => {
-                    let parts = items(&body).ok_or_else(|| protocol("unexpected scan reply"))?;
-                    let next = parts.first().and_then(string_of).filter(|c| c != "0");
-                    let payload = parts.get(1).cloned().unwrap_or(Value::Nil);
-                    if key_type == "hash" {
-                        let entries = pairs(&payload)
-                            .iter()
-                            .filter_map(|(f, v)| Some((blob(&bytes_of(f)?), blob(&bytes_of(v)?))))
-                            .collect();
-                        KeyValue::Hash { entries, next }
-                    } else {
-                        let members = items(&payload)
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter_map(bytes_of)
-                            .map(|b| blob(&b))
-                            .collect();
-                        KeyValue::Set { members, next }
+                    0.0,
+                ));
+            }
+        };
+        let (r, d2) = pipe.send(&rid("body"), req.db, &cmds, Some(&key)).await?;
+        let mut r = r.into_iter();
+        let len = r.next().unwrap();
+        let body = r.next().unwrap();
+        match (&len, &body) {
+            (Err(e), _) | (_, Err(e)) if e.kind == ErrorKind::WrongType => continue, // type changed; retry
+            _ => {}
+        }
+        let len = len?;
+        let body = body?;
+        let len_n = int_of(&len).map(|x| x as f64);
+        let value = match key_type.as_str() {
+            "string" => KeyValue::String {
+                value: {
+                    let b = bytes_of(&body).unwrap_or_default();
+                    let total = len_n.unwrap_or(b.len() as f64) as usize;
+                    Blob {
+                        truncated: b.len() < total,
+                        len: total,
+                        ..blob(&b)
                     }
-                }
-                "list" => {
-                    let xs: Vec<Blob> = items(&body)
+                },
+            },
+            "hash" | "set" => {
+                let parts = items(&body).ok_or_else(|| protocol("unexpected scan reply"))?;
+                let next = parts.first().and_then(string_of).filter(|c| c != "0");
+                let payload = parts.get(1).cloned().unwrap_or(Value::Nil);
+                if key_type == "hash" {
+                    let entries = pairs(&payload)
+                        .iter()
+                        .filter_map(|(f, v)| Some((blob(&bytes_of(f)?), blob(&bytes_of(v)?))))
+                        .collect();
+                    KeyValue::Hash { entries, next }
+                } else {
+                    let members = items(&payload)
                         .unwrap_or(&[])
                         .iter()
                         .filter_map(bytes_of)
                         .map(|b| blob(&b))
                         .collect();
-                    let end = start + xs.len() as i64;
-                    let next = (len_n.is_some_and(|l| (end as f64) < l)).then(|| end.to_string());
-                    KeyValue::List {
-                        items: xs,
-                        offset: start as f64,
-                        next,
-                    }
+                    KeyValue::Set { members, next }
                 }
-                "zset" => {
-                    let members: Vec<(Blob, String)> = pairs(&body)
-                        .iter()
-                        .filter_map(|(m, s)| Some((blob(&bytes_of(m)?), string_of(s)?)))
-                        .collect();
-                    let end = start + members.len() as i64;
-                    let next = (len_n.is_some_and(|l| (end as f64) < l)).then(|| end.to_string());
-                    KeyValue::Zset {
-                        members,
-                        offset: start as f64,
-                        next,
-                    }
+            }
+            "list" => {
+                let xs: Vec<Blob> = items(&body)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(bytes_of)
+                    .map(|b| blob(&b))
+                    .collect();
+                let end = start + xs.len() as i64;
+                let next = (len_n.is_some_and(|l| (end as f64) < l)).then(|| end.to_string());
+                KeyValue::List {
+                    items: xs,
+                    offset: start as f64,
+                    next,
                 }
-                "stream" => {
-                    let entries: Vec<StreamEntry> = items(&body)
-                        .unwrap_or(&[])
-                        .iter()
-                        .filter_map(|e| {
-                            let e = items(e)?;
-                            let id = string_of(e.first()?)?;
-                            let fields = items(e.get(1)?)?
-                                .chunks(2)
-                                .filter(|c| c.len() == 2)
-                                .filter_map(|c| Some((blob(&bytes_of(&c[0])?), blob(&bytes_of(&c[1])?))))
-                                .collect();
-                            Some(StreamEntry { id, fields })
-                        })
-                        .collect();
-                    let next = (entries.len() as i64 == limit)
-                        .then(|| entries.last().map(|e| e.id.clone()))
-                        .flatten();
-                    KeyValue::Stream { entries, next }
+            }
+            "zset" => {
+                let members: Vec<(Blob, String)> = pairs(&body)
+                    .iter()
+                    .filter_map(|(m, s)| Some((blob(&bytes_of(m)?), string_of(s)?)))
+                    .collect();
+                let end = start + members.len() as i64;
+                let next = (len_n.is_some_and(|l| (end as f64) < l)).then(|| end.to_string());
+                KeyValue::Zset {
+                    members,
+                    offset: start as f64,
+                    next,
                 }
-                _ => unreachable!(),
-            };
-            return Ok(base(len_n, value, d2));
-        }
-        Err(EngineError::new(
-            ErrorKind::WrongType,
-            "the key changed type while it was being read; refresh to try again",
-        ))
+            }
+            "stream" => {
+                let entries: Vec<StreamEntry> = items(&body)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|e| {
+                        let e = items(e)?;
+                        let id = string_of(e.first()?)?;
+                        let fields = items(e.get(1)?)?
+                            .chunks(2)
+                            .filter(|c| c.len() == 2)
+                            .filter_map(|c| Some((blob(&bytes_of(&c[0])?), blob(&bytes_of(&c[1])?))))
+                            .collect();
+                        Some(StreamEntry { id, fields })
+                    })
+                    .collect();
+                let next = (entries.len() as i64 == limit)
+                    .then(|| entries.last().map(|e| e.id.clone()))
+                    .flatten();
+                KeyValue::Stream { entries, next }
+            }
+            _ => unreachable!(),
+        };
+        return Ok(base(len_n, value, d2));
     }
+    Err(EngineError::new(
+        ErrorKind::WrongType,
+        "the key changed type while it was being read; refresh to try again",
+    ))
 }
 
 /// Scan state per primary, serialized into the page cursor as JSON;
