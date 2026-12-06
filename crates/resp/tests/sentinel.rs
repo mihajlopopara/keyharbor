@@ -2,9 +2,9 @@
 mod common_topology;
 use common_topology::*;
 
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::value::RValue;
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::topology::{NodeTarget, TopologyInfo};
+use kh_resp::value::RValue;
+use kh_resp::{Engine, ErrorKind};
 
 #[tokio::test]
 async fn connects_to_the_master_through_sentinels() {
@@ -87,6 +87,6 @@ async fn command_catalog_through_sentinel() {
     let server = e.fetch_server_commands(&c).await.unwrap();
     let cat = e.build_catalog(&c, Some(server), false, vec![]).await.unwrap();
     let get = cat.commands.iter().find(|s| s.name == "GET").unwrap();
-    assert_eq!(get.status, kh_engine::commands::CommandStatus::Supported);
+    assert_eq!(get.status, kh_resp::commands::CommandStatus::Supported);
     assert!(cat.docs_available);
 }

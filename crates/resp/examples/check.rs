@@ -1,10 +1,10 @@
 //! Connection check using the real engine, always in read-only mode.
-//! Usage: cargo run -p kh-engine --example check -- redis://127.0.0.1:6380
-use kh_engine::conn::diagnose;
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Resp, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::Engine;
+//! Usage: cargo run -p kh-resp --example check -- redis://127.0.0.1:6380
+use kh_resp::conn::diagnose;
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Resp, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::Engine;
 
 #[tokio::main]
 async fn main() {

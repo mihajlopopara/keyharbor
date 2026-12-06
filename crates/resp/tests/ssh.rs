@@ -2,10 +2,10 @@
 //! which reaches `redis-standalone` / `redis-tls` by service name.
 use std::time::Duration;
 
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets, SshAuth};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets, SshAuth};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 struct Fx {
     host: String,
@@ -302,7 +302,7 @@ async fn tls_through_the_tunnel_keeps_hostname_verification() {
     let e = engine();
     trust(&e, &fx).await;
     let mut p = profile(&fx, SshAuth::Password);
-    p.endpoint = kh_engine::profile::Endpoint::Tcp {
+    p.endpoint = kh_resp::profile::Endpoint::Tcp {
         host: "redis-tls".into(),
         port: 6379,
     };

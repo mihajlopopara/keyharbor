@@ -3,10 +3,10 @@ mod common_topology;
 use common_topology::*;
 use std::time::{Duration, Instant};
 
-use kh_engine::snapshot::{read_file_info, CaptureRequest, CaptureScope, SnapshotWarning};
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::value::Arg;
-use kh_engine::Engine;
+use kh_resp::snapshot::{read_file_info, CaptureRequest, CaptureScope, SnapshotWarning};
+use kh_resp::topology::{NodeTarget, TopologyInfo};
+use kh_resp::value::Arg;
+use kh_resp::Engine;
 
 async fn master(e: &Engine, c: &str) -> Option<String> {
     match e.topology(c).await {
@@ -98,7 +98,7 @@ async fn capture_during_a_failover_ends_and_is_reported() {
             Ok(s) => {
                 let path = dir.join(&s.file_name);
                 let f = std::fs::File::open(&path).unwrap();
-                kh_engine::snapshot::format::validate(f, |_| true).unwrap();
+                kh_resp::snapshot::format::validate(f, |_| true).unwrap();
                 if read_file_info(&path)
                     .unwrap()
                     .summary

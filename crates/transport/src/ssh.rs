@@ -1,7 +1,7 @@
-//! SSH tunnels to reach Redis through a bastion host.
+//! SSH tunnels to reach a store through a bastion host.
 //!
 //! - A local listener on 127.0.0.1:<random> forwards each accepted socket over
-//!   an SSH `direct-tcpip` channel to the Redis host *as seen from the bastion*.
+//!   an SSH `direct-tcpip` channel to the store host *as seen from the bastion*.
 //! - Host keys: the user's ~/.ssh/known_hosts is consulted read-only, then
 //!   KeyHarbor's own known_hosts file. Unknown hosts fail with their SHA256
 //!   fingerprint until the user confirms it; confirmed keys are stored in the
@@ -19,8 +19,8 @@ use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertific
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{EngineError, EngineResult, ErrorKind};
-use crate::profile::{SshAuth, SshSettings};
+use kh_domain::error::{EngineError, EngineResult, ErrorKind};
+use kh_domain::profile::{SshAuth, SshSettings};
 
 pub const CODE_UNKNOWN_HOST: &str = "SSH_UNKNOWN_HOST";
 pub const CODE_HOST_KEY_CHANGED: &str = "SSH_HOST_KEY_CHANGED";

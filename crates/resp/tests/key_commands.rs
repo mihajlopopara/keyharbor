@@ -1,14 +1,14 @@
 //! Key commands against a real Redis (KH_TEST_REDIS_URL): each command does
 //! what it says, and edits of values changed since they were loaded are
 //! reported instead of overwriting them.
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test key_commands
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test key_commands
 
 use base64::Engine as _;
-use kh_engine::command::{CommandOutcome, Element, ElementRef, KeyCommand};
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::command::{CommandOutcome, Element, ElementRef, KeyCommand};
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 fn url() -> Option<String> {
     match std::env::var("KH_TEST_REDIS_URL") {

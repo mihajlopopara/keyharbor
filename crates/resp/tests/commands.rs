@@ -1,13 +1,13 @@
 //! Server command catalog against real servers (Redis 8.2, 7.4 with ACL, 6.2).
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test commands
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test commands
 
-use kh_engine::commands::{
+use kh_resp::commands::{
     evaluate_rules, parse_getuser, CatalogOrigin, CommandCatalog, CommandSpec, CommandStatus, Perm,
 };
-use kh_engine::manager::{ExecRequest, ExecResponse};
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, EngineResult, ErrorKind};
+use kh_resp::manager::{ExecRequest, ExecResponse};
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, EngineResult, ErrorKind};
 
 fn env_url(var: &str) -> Option<String> {
     match std::env::var(var) {
@@ -100,10 +100,10 @@ async fn redis8_catalog_has_docs_syntax_and_statuses() {
 
     let cfg_get = find(&cat, "CONFIG GET");
     assert_eq!(cfg_get.syntax.as_deref(), Some("CONFIG GET parameter [parameter ...]"));
-    assert_eq!(cfg_get.classification.risk, kh_engine::catalog::Risk::Read);
+    assert_eq!(cfg_get.classification.risk, kh_resp::catalog::Risk::Read);
     assert_eq!(
         find(&cat, "CONFIG SET").classification.risk,
-        kh_engine::catalog::Risk::Admin
+        kh_resp::catalog::Risk::Admin
     );
     assert_eq!(find(&cat, "CONFIG").status, CommandStatus::Supported);
 
@@ -119,15 +119,15 @@ async fn redis8_catalog_has_docs_syntax_and_statuses() {
     assert!(vcard.flags.iter().any(|f| f == "readonly"));
     assert_eq!(
         vcard.classification.risk,
-        kh_engine::catalog::Risk::Read,
+        kh_resp::catalog::Risk::Read,
         "server readonly flag"
     );
     // Every command promoted to a read by server flags is keyed and not internal.
     for top in &cat.commands {
         for s in std::iter::once(top).chain(top.subcommands.iter()) {
             let words: Vec<Vec<u8>> = s.name.split(' ').map(|w| w.as_bytes().to_vec()).collect();
-            if kh_engine::catalog::classify(&words).risk == kh_engine::catalog::Risk::Unknown
-                && s.classification.risk == kh_engine::catalog::Risk::Read
+            if kh_resp::catalog::classify(&words).risk == kh_resp::catalog::Risk::Unknown
+                && s.classification.risk == kh_resp::catalog::Risk::Read
             {
                 assert!(
                     !s.id.starts_with('_') && (s.first_key > 0 || !s.key_specs.is_empty()),
@@ -138,7 +138,7 @@ async fn redis8_catalog_has_docs_syntax_and_statuses() {
         }
     }
     let dbg = find(&cat, "_FT.DEBUG SET_MAX_INDEXES");
-    assert_ne!(dbg.classification.risk, kh_engine::catalog::Risk::Read);
+    assert_ne!(dbg.classification.risk, kh_resp::catalog::Risk::Read);
     assert!(
         cat.commands.last().unwrap().name.starts_with('_'),
         "internal commands sort last"
@@ -156,7 +156,7 @@ async fn redis8_catalog_has_docs_syntax_and_statuses() {
 
     // The catalog round-trips through JSON (that is how it is cached).
     let json = serde_json::to_string(&e.fetch_server_commands(&c).await.unwrap()).unwrap();
-    let back: kh_engine::commands::ServerCommands = serde_json::from_str(&json).unwrap();
+    let back: kh_resp::commands::ServerCommands = serde_json::from_str(&json).unwrap();
     assert_eq!(
         back.commands.len(),
         cat.commands

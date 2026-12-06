@@ -22,7 +22,10 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 
 | Path | What |
 |---|---|
-| `crates/engine` (`kh-engine`) | All Redis communication: profiles → clients, typed RESP model, command parser, local command catalog, slot math, connection manager, diagnostics. No Tauri dependency. |
+| `crates/domain` (`kh-domain`) | Domain model shared by everything: connection profiles, keys and values, key commands, errors, the snapshot format. No I/O to stores. |
+| `crates/app` (`kh-app`) | Application layer: the ports a store adapter implements (`StoreDriver`, `StoreSession` and optional capabilities), the `App` facade that routes every request, the activity log and the snapshot file library. |
+| `crates/resp` (`kh-resp`) | Adapter for Redis and RESP-compatible stores: connections, Cluster/Sentinel routing, typed RESP replies, command catalog, slot math, diagnostics, key commands, snapshot capture/compare/restore. |
+| `crates/transport` (`kh-transport`) | Transports shared by TCP adapters: SSH tunnels with host key checks. |
 | `crates/storage` (`kh-storage`) | SQLite (profiles, settings) with versioned migrations; OS credential store with session-only fallback. |
 | `src-tauri` | Desktop shell: IPC commands, window ownership checks, capabilities/CSP. |
 | `src` | Vue 3 frontend. `src/lib/bindings` is generated from Rust (ts-rs) — do not edit. |
@@ -35,7 +38,7 @@ Everything runs in the `dev` container. Requirements: Docker with Compose v2.
 ```bash
 docker compose build dev                    # once
 scripts/dev.sh pnpm install --frozen-lockfile
-scripts/dev.sh cargo test -p kh-engine -p kh-storage   # unit + integration against real Redis
+scripts/dev.sh cargo test --workspace   # unit + integration against real Redis
 scripts/dev.sh pnpm test                    # Vitest
 scripts/dev.sh pnpm typecheck
 scripts/dev.sh pnpm tauri build --bundles deb,appimage,rpm   # Linux packages

@@ -1,16 +1,16 @@
 //! Integration tests against real Redis servers from docker-compose.yml.
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test standalone
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test standalone
 //! Tests are skipped (with a message) when KH_TEST_REDIS_URL is not set, and
 //! fail instead when KH_REQUIRE_INTEGRATION=1 (CI).
 
 use std::time::Duration;
 
 use base64::Engine as _;
-use kh_engine::conn::{diagnose, DiagStep};
-use kh_engine::manager::{ExecRequest, ExecResponse};
-use kh_engine::profile::{ConnectionProfile, Resp, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, EngineResult, ErrorKind};
+use kh_resp::conn::{diagnose, DiagStep};
+use kh_resp::manager::{ExecRequest, ExecResponse};
+use kh_resp::profile::{ConnectionProfile, Resp, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, EngineResult, ErrorKind};
 
 fn env_url(var: &str) -> Option<String> {
     match std::env::var(var) {
@@ -448,28 +448,28 @@ async fn diagnostics_separate_failure_layers() {
     let Some(url) = env_url("KH_TEST_REDIS_URL") else {
         return;
     };
-    kh_engine::manager::install_crypto_provider();
+    kh_resp::manager::install_crypto_provider();
     let (p, s) = profile(&url);
-    let ok = diagnose(&p, &s, &kh_engine::Engine::new().known_hosts()).await;
+    let ok = diagnose(&p, &s, &kh_resp::Engine::new().known_hosts()).await;
     assert!(ok.iter().all(|d| d.ok), "{ok:?}");
     assert_eq!(ok.last().unwrap().step, DiagStep::Ping);
 
     let mut dns = p.clone();
-    dns.endpoint = kh_engine::profile::Endpoint::Tcp {
+    dns.endpoint = kh_resp::profile::Endpoint::Tcp {
         host: "no-such-host.invalid".into(),
         port: 6379,
     };
-    let r = diagnose(&dns, &s, &kh_engine::Engine::new().known_hosts()).await;
+    let r = diagnose(&dns, &s, &kh_resp::Engine::new().known_hosts()).await;
     assert_eq!(
         (r[0].step, r[0].error.as_ref().unwrap().kind),
         (DiagStep::Dns, ErrorKind::Dns)
     );
 
     let mut tcp = p.clone();
-    if let kh_engine::profile::Endpoint::Tcp { port, .. } = &mut tcp.endpoint {
+    if let kh_resp::profile::Endpoint::Tcp { port, .. } = &mut tcp.endpoint {
         *port = 1;
     }
-    let r = diagnose(&tcp, &s, &kh_engine::Engine::new().known_hosts()).await;
+    let r = diagnose(&tcp, &s, &kh_resp::Engine::new().known_hosts()).await;
     let last = r.last().unwrap();
     assert_eq!(
         (last.step, last.error.as_ref().unwrap().kind),
@@ -484,7 +484,7 @@ async fn diagnostics_separate_failure_layers() {
                 password: Some("nope".into()),
                 ..Default::default()
             },
-            &kh_engine::Engine::new().known_hosts(),
+            &kh_resp::Engine::new().known_hosts(),
         )
         .await;
         let last = r.last().unwrap();

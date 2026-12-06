@@ -3,8 +3,8 @@ mod common_topology;
 use common_topology::*;
 use std::time::Duration;
 
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::Engine;
+use kh_resp::topology::{NodeTarget, TopologyInfo};
+use kh_resp::Engine;
 
 #[tokio::test]
 async fn manual_failover_is_followed() {
@@ -15,7 +15,7 @@ async fn manual_failover_is_followed() {
     let c = connect(&e, cluster_profile(&seeds)).await;
     let key = format!("kh:test:fo:{}", rid());
     run(&e, &c, NodeTarget::Auto, &["SET", &key, "before"]).await.unwrap();
-    let slot = kh_engine::slot::key_slot(key.as_bytes());
+    let slot = kh_resp::slot::key_slot(key.as_bytes());
     let TopologyInfo::Cluster { nodes, .. } = e.topology(&c).await.unwrap() else {
         panic!()
     };

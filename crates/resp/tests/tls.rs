@@ -2,10 +2,10 @@
 //! Server cert is issued for `redis-tls.test` by a throwaway test CA, while the
 //! container is reached as `redis-tls` — so SNI/hostname handling is exercised.
 
-use kh_engine::manager::{install_crypto_provider, ExecRequest};
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::Arg;
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::manager::{install_crypto_provider, ExecRequest};
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::Arg;
+use kh_resp::{Engine, ErrorKind};
 
 struct Fx {
     host: String,
@@ -47,7 +47,7 @@ fn base(fx: &Fx, port: u16) -> ConnectionProfile {
     p
 }
 
-async fn ping(e: &Engine, p: ConnectionProfile) -> Result<(), kh_engine::EngineError> {
+async fn ping(e: &Engine, p: ConnectionProfile) -> Result<(), kh_resp::EngineError> {
     let c = e.connect(p, Secrets::default()).await?.connection_id;
     e.exec(ExecRequest {
         request_id: uuid::Uuid::new_v4().to_string(),

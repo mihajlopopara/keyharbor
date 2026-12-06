@@ -1,5 +1,5 @@
 // Helpers over the server command catalog (built in Rust, see
-// crates/engine/src/commands.rs): lookup for the console, labels, routing and
+// crates/resp/src/commands.rs): lookup for the console, labels, routing and
 // UI coverage for the Commands tab, and the Markdown coverage matrix.
 import type { CommandCatalog } from './bindings/CommandCatalog'
 import type { CommandSpec } from './bindings/CommandSpec'

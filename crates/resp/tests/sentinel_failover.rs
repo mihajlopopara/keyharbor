@@ -3,8 +3,8 @@ mod common_topology;
 use common_topology::*;
 use std::time::Duration;
 
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::Engine;
+use kh_resp::topology::{NodeTarget, TopologyInfo};
+use kh_resp::Engine;
 
 #[tokio::test]
 async fn failover_is_followed_by_the_same_connection() {

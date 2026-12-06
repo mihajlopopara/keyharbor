@@ -1,20 +1,20 @@
 //! The application facade over the RESP driver against a real Redis
 //! (KH_TEST_REDIS_URL): connect, change and read keys through the ports, see
 //! the activity in the shared log, and close.
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test app
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test app
 
 use std::sync::Arc;
 
 use kh_app::activity::ActivityLog;
 use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
-use kh_engine::command::{CommandOutcome, Element, KeyCommand};
-use kh_engine::driver::RespDriver;
-use kh_engine::keyspace::{KeyValue, LoadRequest, ScanRequest};
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::command::{CommandOutcome, Element, KeyCommand};
+use kh_resp::driver::RespDriver;
+use kh_resp::keyspace::{KeyValue, LoadRequest, ScanRequest};
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 fn rid() -> String {
     uuid::Uuid::new_v4().to_string()

@@ -15,7 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 kh-app = { path = "../crates/app" }
 kh-domain = { path = "../crates/domain" }
-kh-engine = { path = "../crates/engine" }
+kh-resp = { path = "../crates/resp" }
 kh-storage = { path = "../crates/storage" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

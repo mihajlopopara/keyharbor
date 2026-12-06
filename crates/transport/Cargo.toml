@@ -1,0 +1,13 @@
+[package]
+name = "kh-transport"
+description = "KeyHarbor network transports shared by TCP store adapters: SSH tunnels with host key checks."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+kh-domain = { path = "../domain" }
+russh = { version = "0.65.4", default-features = false, features = ["ring", "flate2", "rsa"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+tracing = "0.1.44"

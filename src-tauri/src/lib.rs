@@ -1,5 +1,6 @@
 //! Tauri shell: IPC commands, window ownership checks, startup.
-//! All Redis work is delegated to `kh-engine`; persistence to `kh-storage`.
+//! Thin IPC layer over `kh-app`; this file is also the composition root that
+//! registers the store drivers (`kh-resp`). Persistence is `kh-storage`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -27,8 +28,8 @@ use kh_domain::snapshot::{
 use kh_domain::topology::{NodeTarget, TopologyInfo};
 use kh_domain::value::Arg;
 use kh_domain::{EngineError, ErrorKind};
-use kh_engine::driver::RespDriver;
-use kh_engine::Engine;
+use kh_resp::driver::RespDriver;
+use kh_resp::Engine;
 use kh_storage::{SavedScript, SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};

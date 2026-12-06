@@ -44,7 +44,7 @@ export type TreeRow = FolderRow | KeyRow
 
 // ---------------------------------------------------------------- slots
 
-/** CRC16-CCITT (XMODEM), as Redis Cluster uses it (mirrors crates/engine/src/slot.rs). */
+/** CRC16-CCITT (XMODEM), as Redis Cluster uses it (mirrors crates/resp/src/slot.rs). */
 export function crc16(data: Uint8Array): number {
   let crc = 0
   for (const b of data) {

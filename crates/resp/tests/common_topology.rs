@@ -1,10 +1,10 @@
 // Shared helpers for cluster/sentinel tests (included with `mod`).
 #![allow(dead_code)]
-use kh_engine::manager::{ExecRequest, ExecResponse};
-use kh_engine::profile::{ConnectionProfile, Endpoint, Secrets, Topology};
-use kh_engine::topology::NodeTarget;
-use kh_engine::value::Arg;
-use kh_engine::{Engine, EngineResult};
+use kh_resp::manager::{ExecRequest, ExecResponse};
+use kh_resp::profile::{ConnectionProfile, Endpoint, Secrets, Topology};
+use kh_resp::topology::NodeTarget;
+use kh_resp::value::Arg;
+use kh_resp::{Engine, EngineResult};
 
 pub fn rid() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -22,7 +22,7 @@ pub fn env_list(var: &str) -> Option<Vec<String>> {
 }
 
 pub fn cluster_profile(seeds: &[String]) -> ConnectionProfile {
-    let (h, p) = kh_engine::profile::parse_host_port(&seeds[0]).unwrap();
+    let (h, p) = kh_resp::profile::parse_host_port(&seeds[0]).unwrap();
     let mut prof = ConnectionProfile::new_tcp("cluster", &h, p);
     prof.topology = Topology::Cluster;
     prof.cluster.seeds = seeds[1..].to_vec();

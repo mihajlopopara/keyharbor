@@ -1,10 +1,10 @@
 //! Key browser backend against real Redis (RESP2 and RESP3).
 use base64::Engine as _;
-use kh_engine::keyspace::{KeyValue, LoadRequest, ScanRequest};
-use kh_engine::manager::PipelineRequest;
-use kh_engine::profile::{ConnectionProfile, Resp, Secrets};
-use kh_engine::value::{Arg, Blob};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::keyspace::{KeyValue, LoadRequest, ScanRequest};
+use kh_resp::manager::PipelineRequest;
+use kh_resp::profile::{ConnectionProfile, Resp, Secrets};
+use kh_resp::value::{Arg, Blob};
+use kh_resp::{Engine, ErrorKind};
 
 fn url() -> Option<String> {
     match std::env::var("KH_TEST_REDIS_URL") {
@@ -84,10 +84,10 @@ async fn seed(e: &Engine, c: &str, prefix: &str) {
     assert!(r
         .items
         .iter()
-        .all(|i| matches!(i, kh_engine::manager::PipelineItem::Ok { .. })));
+        .all(|i| matches!(i, kh_resp::manager::PipelineItem::Ok { .. })));
 }
 
-async fn load(e: &Engine, c: &str, key: Arg, cursor: Option<String>, limit: u32) -> kh_engine::keyspace::KeyDetails {
+async fn load(e: &Engine, c: &str, key: Arg, cursor: Option<String>, limit: u32) -> kh_resp::keyspace::KeyDetails {
     e.load_key(LoadRequest {
         request_id: rid(),
         connection_id: c.into(),
@@ -304,7 +304,7 @@ async fn pipeline_reports_per_command_errors_in_order() {
         })
         .await
         .unwrap();
-    use kh_engine::manager::PipelineItem::*;
+    use kh_resp::manager::PipelineItem::*;
     assert!(matches!(r.items[0], Ok { .. }));
     assert!(matches!(&r.items[1], Err { error } if error.kind == ErrorKind::WrongType));
     assert!(matches!(r.items[2], Ok { .. }), "later commands still run");

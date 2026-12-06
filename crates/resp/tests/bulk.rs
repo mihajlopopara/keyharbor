@@ -1,14 +1,14 @@
 //! Bulk operations against Redis 8.2 (standalone).
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test bulk
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test bulk
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use kh_engine::bulk::{BulkAction, BulkPlan, BulkPlanRequest, BulkRunRequest};
-use kh_engine::manager::{ExecRequest, PipelineRequest};
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::bulk::{BulkAction, BulkPlan, BulkPlanRequest, BulkRunRequest};
+use kh_resp::manager::{ExecRequest, PipelineRequest};
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 fn env_url(var: &str) -> Option<String> {
     match std::env::var(var) {

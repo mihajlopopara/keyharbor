@@ -2,11 +2,11 @@
 mod common_topology;
 use common_topology::*;
 
-use kh_engine::keyspace::{KeyValue, LoadRequest, ScanRequest};
-use kh_engine::manager::PipelineRequest;
-use kh_engine::topology::{NodeTarget, TopologyInfo};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::keyspace::{KeyValue, LoadRequest, ScanRequest};
+use kh_resp::manager::PipelineRequest;
+use kh_resp::topology::{NodeTarget, TopologyInfo};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 fn seeds() -> Option<Vec<String>> {
     env_list("KH_TEST_CLUSTER_SEEDS")
@@ -164,7 +164,7 @@ async fn keyless_commands_need_a_target_and_fan_out_per_node() {
     );
 
     assert_eq!(
-        e.exec(kh_engine::manager::ExecRequest {
+        e.exec(kh_resp::manager::ExecRequest {
             request_id: rid(),
             connection_id: c.clone(),
             db: Some(3),
@@ -295,7 +295,7 @@ async fn console_auto_and_node_pinned_sessions() {
 
     // Pin to the owner of a key's slot: MULTI/EXEC works there.
     let key = format!("{{pin{}}}k", rid());
-    let slot = kh_engine::slot::key_slot(key.as_bytes());
+    let slot = kh_resp::slot::key_slot(key.as_bytes());
     let TopologyInfo::Cluster { nodes, .. } = e.topology(&c).await.unwrap() else {
         panic!()
     };
@@ -362,10 +362,10 @@ async fn command_catalog_on_cluster() {
         .connection_id;
     let server = e.fetch_server_commands(&c).await.unwrap();
     let cat = e.build_catalog(&c, Some(server), false, vec![]).await.unwrap();
-    assert_eq!(cat.origin, kh_engine::commands::CatalogOrigin::Server);
+    assert_eq!(cat.origin, kh_resp::commands::CatalogOrigin::Server);
     assert!(cat.docs_available);
     let get = cat.commands.iter().find(|s| s.name == "GET").unwrap();
-    assert_eq!(get.status, kh_engine::commands::CommandStatus::Supported);
+    assert_eq!(get.status, kh_resp::commands::CommandStatus::Supported);
     let cluster = cat.commands.iter().find(|s| s.name == "CLUSTER").unwrap();
     assert!(cluster.subcommands.iter().any(|s| s.name == "CLUSTER SHARDS"));
     assert!(e.catalog_identity(&c).unwrap().is_some_and(|i| i.contains("|8.")));
@@ -387,7 +387,7 @@ async fn bulk_delete_on_all_primaries() {
             .unwrap();
     }
     let plan = e
-        .bulk_plan(kh_engine::bulk::BulkPlanRequest {
+        .bulk_plan(kh_resp::bulk::BulkPlanRequest {
             request_id: rid(),
             connection_id: c.clone(),
             db: None,
@@ -405,12 +405,12 @@ async fn bulk_delete_on_all_primaries() {
         plan.by_node
     );
     let r = e
-        .bulk_run(kh_engine::bulk::BulkRunRequest {
+        .bulk_run(kh_resp::bulk::BulkRunRequest {
             confirmed_keys: None,
             request_id: rid(),
             connection_id: c.clone(),
             plan_id: plan.plan_id,
-            action: kh_engine::bulk::BulkAction::Delete,
+            action: kh_resp::bulk::BulkAction::Delete,
             batch_size: Some(64),
         })
         .await

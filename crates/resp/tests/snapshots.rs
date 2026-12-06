@@ -1,5 +1,5 @@
 //! Snapshots against the Docker fixtures: capture, the viewer and files.
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test snapshots
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test snapshots
 //!
 //! Databases used here (and nowhere else): S82 db 8 (SEED-A, read only after
 //! seeding), 11, 12, 13, 14, 15; A74 db 9; R62 db 9, 10. Cluster keys use a
@@ -14,14 +14,14 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use kh_engine::manager::{ExecRequest, PipelineRequest};
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::snapshot::capture::{CaptureJob, CaptureMode, CaptureSource};
-use kh_engine::snapshot::format::{self, chunk_header, Element, IndexEntry, KeyRecord, SnapReader, StreamId};
-use kh_engine::snapshot::*;
-use kh_engine::topology::NodeTarget;
-use kh_engine::value::{Arg, Blob, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::manager::{ExecRequest, PipelineRequest};
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::snapshot::capture::{CaptureJob, CaptureMode, CaptureSource};
+use kh_resp::snapshot::format::{self, chunk_header, Element, IndexEntry, KeyRecord, SnapReader, StreamId};
+use kh_resp::snapshot::*;
+use kh_resp::topology::NodeTarget;
+use kh_resp::value::{Arg, Blob, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/seed-snapshots.sh");
 
@@ -105,7 +105,7 @@ async fn connect(e: &Engine, url: &str, db: u32, read_only: bool) -> String {
     .connection_id
 }
 
-async fn run(e: &Engine, c: &str, db: Option<u32>, args: &[Arg]) -> Result<RValue, kh_engine::EngineError> {
+async fn run(e: &Engine, c: &str, db: Option<u32>, args: &[Arg]) -> Result<RValue, kh_resp::EngineError> {
     e.exec(ExecRequest {
         request_id: rid(),
         connection_id: c.into(),
@@ -535,7 +535,7 @@ async fn viewer_lists_searches_and_pages_values() {
         max_bytes: max,
     };
     let v = e.library.snapshot_value(&p, &val(b"h:200k", None, 200, 1024)).unwrap();
-    let kh_engine::keyspace::KeyValue::Hash { entries, next } = &v.details.value else {
+    let kh_resp::keyspace::KeyValue::Hash { entries, next } = &v.details.value else {
         panic!()
     };
     assert_eq!(entries.len(), 200);
@@ -544,17 +544,17 @@ async fn viewer_lists_searches_and_pages_values() {
         .library
         .snapshot_value(&p, &val(b"h:200k", Some("199900".into()), 200, 1024))
         .unwrap();
-    let kh_engine::keyspace::KeyValue::Hash { entries, next } = &v2.details.value else {
+    let kh_resp::keyspace::KeyValue::Hash { entries, next } = &v2.details.value else {
         panic!()
     };
     assert_eq!((entries.len(), next.clone()), (100, None));
     let v = e.library.snapshot_value(&p, &val(b"str:1mib", None, 1, 1000)).unwrap();
-    let kh_engine::keyspace::KeyValue::String { value } = &v.details.value else {
+    let kh_resp::keyspace::KeyValue::String { value } = &v.details.value else {
         panic!()
     };
     assert!(value.truncated && value.len == 1 << 20);
     let v = e.library.snapshot_value(&p, &val(b"z:scores", None, 100, 100)).unwrap();
-    let kh_engine::keyspace::KeyValue::Zset { members, .. } = &v.details.value else {
+    let kh_resp::keyspace::KeyValue::Zset { members, .. } = &v.details.value else {
         panic!()
     };
     let scores: HashMap<String, String> = members
@@ -800,7 +800,7 @@ async fn exports_resp_ndjson_khsnap_and_import_validation() {
     assert_eq!(err.code.as_deref(), Some("SNAP_INTEGRITY"));
     assert!(err.message.to_lowercase().contains("integrity check failed"));
     assert_eq!(
-        kh_engine::snapshot::export::refusal_of(&err).unwrap().code,
+        kh_resp::snapshot::export::refusal_of(&err).unwrap().code,
         ImportRefusalCode::Integrity
     );
     let err = e
@@ -1405,7 +1405,7 @@ async fn cluster_capture_lists_every_primary_with_per_node_counts() {
     assert_eq!((k.key_count, k.state), (50.0, SnapshotState::Complete));
     // cleanup
     let pl = e
-        .bulk_plan(kh_engine::bulk::BulkPlanRequest {
+        .bulk_plan(kh_resp::bulk::BulkPlanRequest {
             request_id: rid(),
             connection_id: c.clone(),
             db: None,
@@ -1415,12 +1415,12 @@ async fn cluster_capture_lists_every_primary_with_per_node_counts() {
         })
         .await
         .unwrap();
-    e.bulk_run(kh_engine::bulk::BulkRunRequest {
+    e.bulk_run(kh_resp::bulk::BulkRunRequest {
         confirmed_keys: None,
         request_id: rid(),
         connection_id: c.clone(),
         plan_id: pl.plan_id,
-        action: kh_engine::bulk::BulkAction::Delete,
+        action: kh_resp::bulk::BulkAction::Delete,
         batch_size: None,
     })
     .await
@@ -1558,7 +1558,7 @@ async fn ssh_capture_matches_a_direct_capture() {
     prof.ssh.host = host;
     prof.ssh.port = port;
     prof.ssh.username = "kh".into();
-    prof.ssh.auth = kh_engine::profile::SshAuth::Key;
+    prof.ssh.auth = kh_resp::profile::SshAuth::Key;
     prof.ssh.key_path = Some(format!("{keys}/id_plain"));
     prof.timeouts.connect_ms = 5000;
     prof.db = 8;
@@ -1592,7 +1592,7 @@ async fn ssh_capture_matches_a_direct_capture() {
 // ------------------------------------------------------------------ performance (release build)
 
 /// 100,000 small keys captured in ≤ 30 s. Run with
-/// `cargo test --release -p kh-engine --test snapshots -- --ignored perf`.
+/// `cargo test --release -p kh-resp --test snapshots -- --ignored perf`.
 #[tokio::test]
 #[ignore]
 async fn perf_capture_of_100k_small_keys() {
@@ -1627,7 +1627,7 @@ async fn perf_capture_of_100k_small_keys() {
 #[test]
 #[ignore]
 fn perf_first_page_of_a_million_key_snapshot() {
-    use kh_engine::snapshot::format::{KeyHead, SnapWriter};
+    use kh_resp::snapshot::format::{KeyHead, SnapWriter};
     let dir = tmpdir();
     let path = dir.join("big.khsnap");
     let f = std::fs::File::create(&path).unwrap();

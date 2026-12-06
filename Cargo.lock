@@ -2497,7 +2497,7 @@ version = "0.4.1"
 dependencies = [
  "kh-app",
  "kh-domain",
- "kh-engine",
+ "kh-resp",
  "kh-storage",
  "serde",
  "serde_json",
@@ -2565,7 +2565,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kh-engine"
+name = "kh-resp"
 version = "0.4.1"
 dependencies = [
  "async-trait",
@@ -2575,6 +2575,7 @@ dependencies = [
  "hex",
  "kh-app",
  "kh-domain",
+ "kh-transport",
  "redis",
  "russh",
  "rustls",
@@ -2603,6 +2604,17 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
+]
+
+[[package]]
+name = "kh-transport"
+version = "0.4.1"
+dependencies = [
+ "kh-domain",
+ "russh",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]

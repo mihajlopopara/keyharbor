@@ -1,6 +1,6 @@
 [package]
-name = "kh-engine"
-description = "KeyHarbor Redis engine: connections, protocol model, routing, execution. No Tauri dependency."
+name = "kh-resp"
+description = "KeyHarbor adapter for Redis and RESP-compatible stores: connections, Cluster and Sentinel routing, execution, key commands, snapshots on a live store. No Tauri dependency."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -9,6 +9,7 @@ license.workspace = true
 async-trait = "0.1"
 kh-app = { path = "../app" }
 kh-domain = { path = "../domain" }
+kh-transport = { path = "../transport" }
 base64 = "0.23.1"
 fs4 = "1.1.0"
 futures-util = "0.3.34"

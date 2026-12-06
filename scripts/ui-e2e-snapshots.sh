@@ -6,7 +6,7 @@
 # Stop + Keep on a 100,000-key capture.
 # Results are verified in SQLite, the snapshot files and redis-cli.
 # Export / import open native GTK file dialogs that xdotool cannot drive
-# reliably; they are covered by the engine tests (crates/engine/tests/snapshots.rs).
+# reliably; they are covered by the engine tests (crates/resp/tests/snapshots.rs).
 #
 # Usage: scripts/ui-e2e-snapshots.sh <binary> <redis-host> <out-dir>   (Linux, Xvfb + xdotool, 1280x820)
 # Coordinates match the 1280x820 layout; update them with the UI.

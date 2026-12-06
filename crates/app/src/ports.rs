@@ -1,6 +1,6 @@
 //! Ports: what the application needs from a store, as traits. Each store kind
 //! implements them in its own adapter crate (Redis-compatible stores in
-//! kh-engine). Every session supports browsing keys and key commands; every
+//! kh-resp). Every session supports browsing keys and key commands; every
 //! other capability is an optional port, and a store that lacks it returns
 //! `None`, so the UI can leave that feature out.
 

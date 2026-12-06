@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run any command inside the KeyHarbor toolchain container, with all test
 # fixtures (standalone, ACL, TLS, SSH, Cluster 3+3, Sentinel) running, e.g.:
-#   scripts/dev.sh cargo test -p kh-engine
+#   scripts/dev.sh cargo test -p kh-resp
 #   scripts/dev.sh pnpm build
 set -euo pipefail
 cd "$(dirname "$0")/.."

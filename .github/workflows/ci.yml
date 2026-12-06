@@ -13,8 +13,8 @@ env:
   NODE_VERSION: "22"
 
 jobs:
-  engine:
-    name: Rust engine + storage (real Redis, TLS, SSH, Cluster, Sentinel)
+  rust:
+    name: Rust workspace (real Redis, TLS, SSH, Cluster, Sentinel)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -52,7 +52,7 @@ jobs:
 
   bundle:
     name: Bundle ${{ matrix.name }}
-    needs: [engine, frontend]
+    needs: [rust, frontend]
     strategy:
       fail-fast: false
       matrix:

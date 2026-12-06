@@ -1,5 +1,6 @@
-//! KeyHarbor Redis engine. Everything that talks to Redis lives here and is
-//! testable without Tauri.
+//! KeyHarbor adapter for Redis and stores that speak its protocol (RESP).
+//! Everything that talks to such a store lives here and is testable without
+//! Tauri; it implements the ports of kh-app (see `driver`).
 
 pub mod activity;
 pub mod bulk;
@@ -15,11 +16,11 @@ pub mod manager;
 pub mod pubsub;
 pub mod slot;
 pub mod snapshot;
-pub mod ssh;
 pub mod topology;
 pub mod value;
 
 pub use kh_domain::{command, encoding, parser, profile};
+pub use kh_transport::ssh;
 
 pub use error::{EngineError, EngineResult, ErrorKind};
 pub use manager::Engine;

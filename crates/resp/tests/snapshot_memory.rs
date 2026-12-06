@@ -1,11 +1,11 @@
 //! Peak memory while capturing / restoring 1 GiB (own binary, so
 //! nothing else adds to the process). Linux only; run with `--ignored`.
 #![cfg(target_os = "linux")]
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::snapshot::*;
-use kh_engine::value::Arg;
-use kh_engine::Engine;
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::snapshot::*;
+use kh_resp::value::Arg;
+use kh_resp::Engine;
 
 const FROM: u32 = 6;
 const TO: u32 = 4;

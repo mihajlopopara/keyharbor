@@ -1,4 +1,4 @@
-// Display encodings for raw Redis bytes. Mirrors crates/engine/src/encoding.rs:
+// Display encodings for raw Redis bytes. Mirrors crates/domain/src/encoding.rs:
 // every view must roundtrip back to identical bytes.
 
 export type ByteView = 'text' | 'escaped' | 'hex' | 'base64'

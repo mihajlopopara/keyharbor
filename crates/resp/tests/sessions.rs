@@ -2,10 +2,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 fn url() -> Option<String> {
     match std::env::var("KH_TEST_REDIS_URL") {
@@ -149,7 +149,7 @@ async fn console_respects_read_only_mode() {
     assert!(r.is_ok());
 }
 
-async fn wait_for(e: &Engine, ps: &str, after: f64, pred: impl Fn(&kh_engine::pubsub::PubSubMessage) -> bool) -> f64 {
+async fn wait_for(e: &Engine, ps: &str, after: f64, pred: impl Fn(&kh_resp::pubsub::PubSubMessage) -> bool) -> f64 {
     for _ in 0..100 {
         let poll = e.pubsub_poll(ps, after, 1000).unwrap();
         if let Some(m) = poll.messages.iter().find(|m| pred(m)) {

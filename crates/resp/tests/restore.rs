@@ -1,6 +1,6 @@
 //! Snapshots against the Docker fixtures: compare, restore, undo copies,
 //! and comparing an exported RESP file after replay.
-//! Run with: scripts/dev.sh cargo test -p kh-engine --test restore
+//! Run with: scripts/dev.sh cargo test -p kh-resp --test restore
 //!
 //! Databases used here (and nowhere else): S82 db 7 (sources, per-test key
 //! prefixes), db 9 (targets, per-test prefixes), db 10 (only the connection
@@ -16,13 +16,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use kh_engine::bulk::{BulkAction, BulkPlanRequest, BulkRunRequest};
-use kh_engine::manager::ExecRequest;
-use kh_engine::profile::{ConnectionProfile, Secrets};
-use kh_engine::snapshot::restore::staging_name;
-use kh_engine::snapshot::*;
-use kh_engine::value::{Arg, RValue};
-use kh_engine::{Engine, ErrorKind};
+use kh_resp::bulk::{BulkAction, BulkPlanRequest, BulkRunRequest};
+use kh_resp::manager::ExecRequest;
+use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::snapshot::restore::staging_name;
+use kh_resp::snapshot::*;
+use kh_resp::value::{Arg, RValue};
+use kh_resp::{Engine, ErrorKind};
 
 const SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/seed-snapshots.sh");
 const SRC: u32 = 7;
@@ -102,7 +102,7 @@ async fn connect(e: &Engine, url: &str, db: u32, read_only: bool) -> String {
     .connection_id
 }
 
-async fn run(e: &Engine, c: &str, db: Option<u32>, args: &[Arg]) -> Result<RValue, kh_engine::EngineError> {
+async fn run(e: &Engine, c: &str, db: Option<u32>, args: &[Arg]) -> Result<RValue, kh_resp::EngineError> {
     e.exec(ExecRequest {
         request_id: rid(),
         connection_id: c.into(),
@@ -145,7 +145,7 @@ async fn keys(e: &Engine, c: &str, db: u32, pattern: &str) -> HashSet<Vec<u8>> {
     let mut cursor = "0".to_string();
     loop {
         let p = e
-            .scan_page(kh_engine::keyspace::ScanRequest {
+            .scan_page(kh_resp::keyspace::ScanRequest {
                 request_id: rid(),
                 connection_id: c.into(),
                 db: Some(db),
@@ -291,7 +291,7 @@ async fn plan_with(
     path: &Path,
     s: &SnapshotSummary,
     p: Policy,
-) -> Result<RestorePlan, kh_engine::EngineError> {
+) -> Result<RestorePlan, kh_resp::EngineError> {
     e.restore_plan(
         RestorePlanRequest {
             request_id: rid(),
@@ -531,9 +531,8 @@ async fn compare_reports_exact_categories_and_element_diffs() {
     assert_eq!(d.category, CompareCategory::ValueDiffers);
     assert_eq!(d.elements.len(), 1);
     let el = &d.elements[0];
-    let dec = |b: &kh_engine::value::Blob| {
-        String::from_utf8(Arg::Bytes { b64: b.b64.clone() }.into_bytes().unwrap()).unwrap()
-    };
+    let dec =
+        |b: &kh_resp::value::Blob| String::from_utf8(Arg::Bytes { b64: b.b64.clone() }.into_bytes().unwrap()).unwrap();
     assert_eq!(el.change, ElementChange::Changed);
     assert_eq!(
         (
@@ -2527,7 +2526,7 @@ async fn cluster_staging_names_share_the_key_slot_on_the_server() {
                     db: None,
                     args: vec![t("CLUSTER"), t("KEYSLOT"), b(&k)],
                     timeout_ms: None,
-                    target: Some(kh_engine::topology::NodeTarget::AllPrimaries),
+                    target: Some(kh_resp::topology::NodeTarget::AllPrimaries),
                 })
                 .await
                 .unwrap()
@@ -2794,7 +2793,7 @@ async fn production_and_mirror_runs_need_the_typed_count() {
     let dev = connect(&e, &url, SRC, false).await;
     let (mut prof, pw) = ConnectionProfile::from_uri("prod", &url).unwrap();
     prof.db = DST;
-    prof.environment = kh_engine::profile::Environment::Production;
+    prof.environment = kh_resp::profile::Environment::Production;
     let secrets = Secrets {
         password: pw,
         ..Default::default()
