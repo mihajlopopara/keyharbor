@@ -91,7 +91,8 @@ fn add(key: &[u8], e: &Element) -> EngineResult<Vec<Vec<u8>>> {
     Ok(match e {
         Element::String { value } => cmd(&[b"SET", key, &bytes(value)?]),
         Element::HashField { field, value } => cmd(&[b"HSET", key, &bytes(field)?, &bytes(value)?]),
-        Element::ListItem { value } => cmd(&[b"RPUSH", key, &bytes(value)?]),
+        Element::ListItem { value, head: false } => cmd(&[b"RPUSH", key, &bytes(value)?]),
+        Element::ListItem { value, head: true } => cmd(&[b"LPUSH", key, &bytes(value)?]),
         Element::SetMember { member } => cmd(&[b"SADD", key, &bytes(member)?]),
         Element::ZsetMember { member, score } => cmd(&[b"ZADD", key, score.trim().as_bytes(), &bytes(member)?]),
         Element::StreamEntry { fields } => {
@@ -148,7 +149,7 @@ fn plan(c: &KeyCommand) -> EngineResult<Plan> {
                     k,
                     vec![bytes(field)?, bytes(expected)?, bytes(nf)?, bytes(value)?],
                 ),
-                (ElementRef::ListItem { index, expected }, Element::ListItem { value }) => {
+                (ElementRef::ListItem { index, expected }, Element::ListItem { value, .. }) => {
                     eval(LUA_LIST_SET, k, vec![whole(*index), bytes(expected)?, bytes(value)?])
                 }
                 (ElementRef::SetMember { member }, Element::SetMember { member: nm }) => {

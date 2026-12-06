@@ -18,6 +18,7 @@ const COMMANDS: &[&str] = &[
     "pipeline",
     "keys_scan",
     "key_load",
+    "key_apply",
     "console_open",
     "console_exec",
     "console_close",

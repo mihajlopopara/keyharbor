@@ -15,6 +15,7 @@ use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
 use kh_domain::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
 use kh_domain::catalog::CommandCatalog;
+use kh_domain::command::{KeyApplyRequest, KeyCommandResult};
 use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
 use kh_domain::profile::ConnectionProfile;
 use kh_domain::pubsub::PubSubPoll;
@@ -288,6 +289,20 @@ async fn keys_scan(window: WebviewWindow, state: State<'_, AppState>, req: ScanR
 async fn key_load(window: WebviewWindow, state: State<'_, AppState>, req: LoadRequest) -> CmdResult<KeyDetails> {
     state.check_owner(&window, &req.connection_id)?;
     state.app.key_load(req).await
+}
+
+/// One change to one key, stated as intent; the store's adapter translates it.
+#[tauri::command]
+async fn key_apply(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    req: KeyApplyRequest,
+) -> CmdResult<KeyCommandResult> {
+    state.check_owner(&window, &req.connection_id)?;
+    state
+        .app
+        .key_apply(&req.request_id, &req.connection_id, req.db, req.command)
+        .await
 }
 
 #[derive(Serialize, TS)]
@@ -1057,6 +1072,7 @@ pub fn run() {
             pipeline,
             keys_scan,
             key_load,
+            key_apply,
             console_open,
             console_exec,
             console_close,

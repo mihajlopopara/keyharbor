@@ -65,7 +65,10 @@ async fn app_over_the_resp_driver() {
             None,
             KeyCommand::Create {
                 key: t(&k),
-                first: Element::ListItem { value: t("first") },
+                first: Element::ListItem {
+                    value: t("first"),
+                    head: false,
+                },
                 ttl_s: None,
             },
         )

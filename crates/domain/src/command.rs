@@ -21,8 +21,12 @@ pub enum Element {
         field: Arg,
         value: Arg,
     },
+    /// `head`: added at the head of the list instead of the tail (only for
+    /// adding; ignored by a replace).
     ListItem {
         value: Arg,
+        #[serde(default)]
+        head: bool,
     },
     SetMember {
         member: Arg,
@@ -110,6 +114,16 @@ pub enum CommandOutcome {
     NameTaken,
     /// `Create` found the key already there; nothing was written.
     KeyExists,
+}
+
+/// A key command for one connection and database, as the UI sends it.
+#[derive(Debug, Clone, Deserialize, TS)]
+#[ts(export)]
+pub struct KeyApplyRequest {
+    pub request_id: String,
+    pub connection_id: String,
+    pub db: Option<u32>,
+    pub command: KeyCommand,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -278,7 +292,10 @@ mod tests {
             KeyCommand::ReplaceElement {
                 key: t("k"),
                 old: ElementRef::SetMember { member: t("a") },
-                new: Element::ListItem { value: t("b") },
+                new: Element::ListItem {
+                    value: t("b"),
+                    head: false,
+                },
             },
             KeyCommand::RemoveElement {
                 key: t("k"),

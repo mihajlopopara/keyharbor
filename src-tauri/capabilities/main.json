@@ -22,6 +22,7 @@
     "allow-pipeline",
     "allow-keys-scan",
     "allow-key-load",
+    "allow-key-apply",
     "allow-console-open",
     "allow-console-exec",
     "allow-console-close",

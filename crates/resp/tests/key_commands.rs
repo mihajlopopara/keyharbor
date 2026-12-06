@@ -217,6 +217,15 @@ async fn collection_elements_add_replace_remove() {
     assert_eq!(apply(&e, &c, remove(2.0, "p")).await, CommandOutcome::Applied);
     assert_eq!(text_of(&run(&e, &c, &["LLEN", &l]).await), "2");
     assert_eq!(text_of(&run(&e, &c, &["LINDEX", &l, "0"]).await), "p");
+    let push_head = KeyCommand::AddElement {
+        key: t(&l),
+        element: Element::ListItem {
+            value: t("first"),
+            head: true,
+        },
+    };
+    assert_eq!(apply(&e, &c, push_head).await, CommandOutcome::Applied);
+    assert_eq!(text_of(&run(&e, &c, &["LINDEX", &l, "0"]).await), "first");
 
     // Set and sorted set: replace a member.
     run(&e, &c, &["SADD", &s, "m1", "m2"]).await;
@@ -283,7 +292,10 @@ async fn read_only_connections_refuse_key_commands() {
         },
         KeyCommand::Create {
             key: t(&k),
-            first: Element::ListItem { value: t("v") },
+            first: Element::ListItem {
+                value: t("v"),
+                head: false,
+            },
             ttl_s: None,
         },
         KeyCommand::Delete { key: t(&k) },

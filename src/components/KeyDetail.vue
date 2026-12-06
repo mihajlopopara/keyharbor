@@ -16,7 +16,9 @@ import type { KeyEntry } from '@/lib/bindings/KeyEntry'
 import { errorKindLabel, ipc, isEngineError } from '@/lib/ipc'
 import { b64ToBytes, bytesToB64, tryUtf8 } from '@/lib/bytes'
 import { argBlob, argBytes, argText, displayBytes, formatBytes, formatTtl, KEY_TYPES, typeColor } from '@/lib/keys'
-import { checkCas, evalArgs, LUA, runAll, WriteConflict } from '@/lib/writes'
+import { applyKey, checkOutcome, WriteConflict } from '@/lib/writes'
+import type { Element } from '@/lib/bindings/Element'
+import type { KeyCommand } from '@/lib/bindings/KeyCommand'
 import { liveTtl, useNow } from '@/lib/ttl'
 import { formatScore, SCORE_VIEWS, type ScoreView } from '@/lib/scoreTime'
 import type { OpenTab } from '@/stores/connections'
@@ -174,11 +176,12 @@ function entryFromDetails(): KeyEntry | null {
   return d && props.entry ? { key: props.entry.key, key_type: d.key_type === 'none' ? null : d.key_type, ttl_ms: d.ttl_ms, node: props.entry.node } : null
 }
 
-async function write(action: string, commands: Arg[][], casWhat?: string) {
+/** `casWhat`: the command only applies to what was loaded; anything else is a conflict about it. */
+async function write(action: string, command: KeyCommand, casWhat?: string) {
   if (!(await confirmProd(action))) return false
   try {
-    const replies = await runAll(target.value, commands)
-    if (casWhat) checkCas(replies[0], casWhat)
+    const r = await applyKey(target.value, command)
+    if (casWhat) checkOutcome(r, casWhat)
     await load()
     const e = entryFromDetails()
     if (e) emit('changed', e)
@@ -194,9 +197,9 @@ async function saveTtl() {
   if (!keyArg.value) return
   const s = ttlInput.value.trim()
   if (s === '' || s === '-1') {
-    await write('Remove expiry (PERSIST)', [[argText('PERSIST'), keyArg.value]])
+    await write('Remove expiry (PERSIST)', { op: 'persist', key: keyArg.value })
   } else if (/^\d+$/.test(s) && Number(s) > 0) {
-    await write(`Set TTL to ${s}s (EXPIRE)`, [[argText('EXPIRE'), keyArg.value, argText(s)]])
+    await write(`Set TTL to ${s}s (EXPIRE)`, { op: 'expire', key: keyArg.value, ttl_s: Number(s) })
   } else {
     toast.add({ severity: 'warn', summary: 'TTL must be a positive number of seconds, or empty for no expiry', life: 5000 })
   }
@@ -209,8 +212,8 @@ async function rename() {
   if (!nameEditable.value) return report('This key name is binary or too long to rename here; use the console.')
   if (!(await confirmProd(`Rename to "${newName}"`))) return
   try {
-    const [r] = await runAll(target.value, [[argText('RENAMENX'), keyArg.value, argText(newName)]])
-    if (r?.t === 'int' && r.v === '0') {
+    const r = await applyKey(target.value, { op: 'rename', key: keyArg.value, to: argText(newName), overwrite: false })
+    if (r.outcome === 'name_taken') {
       const overwrite = await new Promise<boolean>((resolve) =>
         confirm.require({
           header: 'Key already exists',
@@ -223,7 +226,7 @@ async function rename() {
         }),
       )
       if (!overwrite) return
-      await runAll(target.value, [[argText('RENAME'), keyArg.value, argText(newName)]])
+      await applyKey(target.value, { op: 'rename', key: keyArg.value, to: argText(newName), overwrite: true })
     }
     const oldB64 = props.entry.key.b64
     const newBlob = { b64: bytesToB64(new TextEncoder().encode(newName)), len: newName.length, truncated: false }
@@ -255,7 +258,7 @@ async function finishDelete(snapshotId: string | null) {
   pendingDelete.value = null
   if (!p) return
   try {
-    await runAll(target.value, [[argText('UNLINK'), p.key]])
+    await applyKey(target.value, { op: 'delete', key: p.key })
     emit('removed', p.b64)
     if (snapshotId) snap.bump()
     snap.resultToast({ summary: `Deleted ${p.name}`, detail: `${p.name} · ${props.tab.profile.name} · db ${props.tab.db}`, snapshotId })
@@ -279,7 +282,7 @@ async function saveString() {
   if (!keyArg.value || d?.value.kind !== 'string') return
   if (d.value.value.truncated) return
   const original = b64ToBytes(d.value.value.b64)
-  await write('Save string value', [evalArgs(LUA.stringSet, keyArg.value, [original, stringValue.value])], 'The value')
+  await write('Save string value', { op: 'replace_string', key: keyArg.value, expected: argBytes(original), value: argBytes(stringValue.value) }, 'The value')
 }
 
 // ---- collections
@@ -304,6 +307,19 @@ function startAdd() {
 
 const selTruncated = computed(() => !!selected.value && (selected.value.a.truncated || !!selected.value.b?.truncated))
 
+/** The element the editor buffers describe, for a key of type `t`. */
+function bufferedElement(t: string | null | undefined, where: 'left' | 'right' = 'right'): Element | null {
+  switch (t) {
+    case 'string': return { type: 'string', value: argBytes(bufA.value) }
+    case 'hash': return { type: 'hash_field', field: argBytes(bufA.value), value: argBytes(bufB.value) }
+    case 'list': return { type: 'list_item', value: argBytes(bufA.value), head: where === 'left' }
+    case 'set': return { type: 'set_member', member: argBytes(bufA.value) }
+    case 'zset': return { type: 'zset_member', member: argBytes(bufA.value), score: bufScore.value }
+    case 'stream': return { type: 'stream_entry', fields: streamFields.value.filter((p) => p.f).map((p) => [argText(p.f), argText(p.v)] as [Arg, Arg]) }
+    default: return null
+  }
+}
+
 async function saveRow(where: 'left' | 'right' = 'right') {
   const k = keyArg.value
   if (!k) return
@@ -311,22 +327,23 @@ async function saveRow(where: 'left' | 'right' = 'right') {
   const r = selected.value
   let ok = false
   if (editingNew.value) {
-    const cmds: Record<string, Arg[]> = {
-      hash: [argText('HSET'), k, argBytes(bufA.value), argBytes(bufB.value)],
-      list: [argText(where === 'left' ? 'LPUSH' : 'RPUSH'), k, argBytes(bufA.value)],
-      set: [argText('SADD'), k, argBytes(bufA.value)],
-      zset: [argText('ZADD'), k, argText(bufScore.value), argBytes(bufA.value)],
-      stream: [argText('XADD'), k, argText('*'), ...streamFields.value.filter((p) => p.f).flatMap((p) => [argText(p.f), argText(p.v)])],
-    }
-    const c = cmds[t ?? '']
-    if (!c) return
+    const element = bufferedElement(t, where)
+    if (!element || t === 'string') return
     if (t === 'hash' && rows.value.some((x) => x.a.b64 === bytesToB64(bufA.value))) return report(new WriteConflict('That field already exists; select it to edit.'))
-    ok = await write(`Add to ${t}`, [c])
+    ok = await write(`Add to ${t}`, { op: 'add_element', key: k, element })
   } else if (r) {
-    if (t === 'hash') ok = await write('Update hash field', [evalArgs(LUA.hashSet, k, [b64ToBytes(r.a.b64), b64ToBytes(r.b!.b64), bufA.value, bufB.value])], 'The field')
-    if (t === 'list') ok = await write(`Update list element #${r.index}`, [evalArgs(LUA.listSet, k, [String(r.index), b64ToBytes(r.a.b64), bufA.value])], 'The element')
-    if (t === 'set') ok = await write('Replace set member', [evalArgs(LUA.setReplace, k, [b64ToBytes(r.a.b64), bufA.value])], 'The member')
-    if (t === 'zset') ok = await write('Update sorted set member', [evalArgs(LUA.zsetReplace, k, [b64ToBytes(r.a.b64), bufA.value, bufScore.value])], 'The member')
+    const element = bufferedElement(t)
+    const old = (
+      {
+        hash: { type: 'hash_field', field: argBlob(r.a), expected: argBlob(r.b!) },
+        list: { type: 'list_item', index: r.index!, expected: argBlob(r.a) },
+        set: { type: 'set_member', member: argBlob(r.a) },
+        zset: { type: 'zset_member', member: argBlob(r.a) },
+      } as const
+    )[t as 'hash' | 'list' | 'set' | 'zset']
+    const what = { hash: 'The field', list: 'The element', set: 'The member', zset: 'The member' }[t as 'hash' | 'list' | 'set' | 'zset']
+    const action = { hash: 'Update hash field', list: `Update list element #${r.index}`, set: 'Replace set member', zset: 'Update sorted set member' }[t as 'hash' | 'list' | 'set' | 'zset']
+    if (element && old) ok = await write(action, { op: 'replace_element', key: k, old, new: element }, what)
   }
   if (ok) editingNew.value = false
 }
@@ -336,17 +353,19 @@ async function deleteRow() {
   const r = selected.value
   if (!k || !r) return
   const t = type.value
-  const cmd: Record<string, Arg[]> = {
-    hash: [argText('HDEL'), k, argBlob(r.a)],
-    set: [argText('SREM'), k, argBlob(r.a)],
-    zset: [argText('ZREM'), k, argBlob(r.a)],
-    stream: [argText('XDEL'), k, argText(r.id)],
-  }
   if (t === 'list') {
-    await write(`Remove list element #${r.index}`, [evalArgs(LUA.listDel, k, [String(r.index), b64ToBytes(r.a.b64), `__kh_del_${crypto.randomUUID()}`])], 'The element')
-  } else if (cmd[t ?? '']) {
-    await write(`Remove ${t} element`, [cmd[t!]!])
+    await write(`Remove list element #${r.index}`, { op: 'remove_element', key: k, element: { type: 'list_item', index: r.index!, expected: argBlob(r.a) } }, 'The element')
+    return
   }
+  const element = (
+    {
+      hash: { type: 'hash_field', field: argBlob(r.a), expected: argBlob(r.b!) },
+      set: { type: 'set_member', member: argBlob(r.a) },
+      zset: { type: 'zset_member', member: argBlob(r.a) },
+      stream: { type: 'stream_entry', id: r.id },
+    } as const
+  )[t as 'hash' | 'set' | 'zset' | 'stream']
+  if (element) await write(`Remove ${t} element`, { op: 'remove_element', key: k, element })
 }
 
 // Sorted sets: show scores as numbers or as dates (display only; remembered).
@@ -382,23 +401,12 @@ async function createKey() {
   const k = argText(name)
   const ttl = newTtl.value.trim()
   if (ttl && !(/^\d+$/.test(ttl) && Number(ttl) > 0)) return report(new WriteConflict('TTL must be a positive number of seconds.'))
-  const first: Record<string, Arg[]> = {
-    string: [argText('SET'), k, argBytes(bufA.value), argText('NX'), ...(ttl ? [argText('EX'), argText(ttl)] : [])],
-    hash: [argText('HSET'), k, argBytes(bufA.value), argBytes(bufB.value)],
-    list: [argText('RPUSH'), k, argBytes(bufA.value)],
-    set: [argText('SADD'), k, argBytes(bufA.value)],
-    zset: [argText('ZADD'), k, argText(bufScore.value), argBytes(bufA.value)],
-    stream: [argText('XADD'), k, argText('*'), ...streamFields.value.filter((p) => p.f).flatMap((p) => [argText(p.f), argText(p.v)])],
-  }
+  const first = bufferedElement(newType.value)
+  if (!first) return
   if (!(await confirmProd(`Create ${newType.value} key "${name}"`))) return
   try {
-    if (newType.value !== 'string') {
-      const [ex] = await runAll(target.value, [[argText('EXISTS'), k]])
-      if (ex?.t === 'int' && ex.v !== '0') throw new WriteConflict(`"${name}" already exists.`)
-    }
-    const [r] = await runAll(target.value, [first[newType.value]!])
-    if (newType.value === 'string' && r?.t === 'nil') throw new WriteConflict(`"${name}" already exists.`)
-    if (ttl && newType.value !== 'string') await runAll(target.value, [[argText('EXPIRE'), k, argText(ttl)]])
+    const r = await applyKey(target.value, { op: 'create', key: k, first, ttl_s: ttl ? Number(ttl) : null })
+    if (r.outcome === 'key_exists') throw new WriteConflict(`"${name}" already exists.`)
     const blob = { b64: bytesToB64(new TextEncoder().encode(name)), len: name.length, truncated: false }
     emit('created', { key: blob, key_type: newType.value, ttl_ms: ttl ? Number(ttl) * 1000 : -1, node: null })
     newName.value = ''

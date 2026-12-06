@@ -4,4 +4,4 @@ import type { Arg } from "./Arg";
 /**
  * One element of a key's value, as written.
  */
-export type Element = { "type": "string", value: Arg, } | { "type": "hash_field", field: Arg, value: Arg, } | { "type": "list_item", value: Arg, } | { "type": "set_member", member: Arg, } | { "type": "zset_member", member: Arg, score: string, } | { "type": "stream_entry", fields: Array<[Arg, Arg]>, };
+export type Element = { "type": "string", value: Arg, } | { "type": "hash_field", field: Arg, value: Arg, } | { "type": "list_item", value: Arg, head: boolean, } | { "type": "set_member", member: Arg, } | { "type": "zset_member", member: Arg, score: string, } | { "type": "stream_entry", fields: Array<[Arg, Arg]>, };

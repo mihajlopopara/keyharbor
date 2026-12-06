@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots.
+// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots,
+// limited to what the session's store can do (its capabilities).
 // The header carries the connection color so production is unmistakable.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
@@ -28,24 +29,31 @@ import ImportDialog from './ImportDialog.vue'
 import { useCatalogs } from '@/stores/catalog'
 import { useSnapshots } from '@/stores/snapshots'
 import type { SnapshotSummary } from '@/lib/bindings/SnapshotSummary'
+import type { Capabilities } from '@/lib/bindings/Capabilities'
 
 const props = defineProps<{ tab: OpenTab; visible: boolean }>()
 const toast = useToast()
 const snap = useSnapshots()
 
-const views: { id: WorkspaceView; label: string; icon: string }[] = [
+// Each view needs a capability of the session's store; views without one are always there.
+const allViews: { id: WorkspaceView; label: string; icon: string; needs?: keyof Capabilities }[] = [
   { id: 'keys', label: 'Keys', icon: 'pi pi-key' },
-  { id: 'console', label: 'Console', icon: 'pi pi-code' },
-  { id: 'lua', label: 'Lua', icon: 'pi pi-file-edit' },
-  { id: 'pubsub', label: 'Pub/Sub', icon: 'pi pi-bell' },
-    { id: 'log', label: 'Log', icon: 'pi pi-list' },
-  { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap' },
-  { id: 'commands', label: 'Commands', icon: 'pi pi-book' },
-  { id: 'snapshots', label: 'Snapshots', icon: 'pi pi-history' },
+  { id: 'console', label: 'Console', icon: 'pi pi-code', needs: 'console' },
+  { id: 'lua', label: 'Lua', icon: 'pi pi-file-edit', needs: 'scripting' },
+  { id: 'pubsub', label: 'Pub/Sub', icon: 'pi pi-bell', needs: 'pubsub' },
+  { id: 'log', label: 'Log', icon: 'pi pi-list' },
+  { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap', needs: 'topology' },
+  { id: 'commands', label: 'Commands', icon: 'pi pi-book', needs: 'command_catalog' },
+  { id: 'snapshots', label: 'Snapshots', icon: 'pi pi-history', needs: 'snapshots' },
 ]
+const caps = computed(() => props.tab.session.capabilities)
+const views = computed(() => allViews.filter((v) => !v.needs || caps.value[v.needs]))
 // Panels are created on first visit and then kept alive.
 const visited = ref(new Set<WorkspaceView>(['keys']))
+// A view this store lacks (e.g. restored from another session) falls back to Keys.
+if (!views.value.some((v) => v.id === props.tab.view)) props.tab.view = 'keys'
 function show(v: WorkspaceView) {
+  if (!views.value.some((x) => x.id === v)) return
   props.tab.view = v
   visited.value = new Set(visited.value).add(v)
 }
@@ -55,7 +63,7 @@ const isMac = navigator.userAgent.includes('Mac')
 function onKey(e: KeyboardEvent) {
   if (!props.visible || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return
   if (e.shiftKey) {
-    if (e.key.toLowerCase() === 'd' && !isCluster.value) {
+    if (e.key.toLowerCase() === 'd' && !singleDb.value) {
       e.preventDefault()
       dbSelect.value?.show(true)
     } else if (e.key.toLowerCase() === 's' && !document.querySelector('.p-dialog-mask')) {
@@ -66,9 +74,9 @@ function onKey(e: KeyboardEvent) {
     return
   }
   const i = Number(e.key) - 1
-  if (Number.isInteger(i) && i >= 0 && i < views.length) {
+  if (Number.isInteger(i) && i >= 0 && i < views.value.length) {
     e.preventDefault()
-    show(views[i]!.id)
+    show(views.value[i]!.id)
   }
 }
 onMounted(() => window.addEventListener('keydown', onKey))
@@ -119,9 +127,11 @@ async function loadKeyspace() {
 }
 onMounted(loadKeyspace)
 const isCluster = computed(() => props.tab.profile.topology === 'cluster')
+/** Only db0: a Cluster, a one-database server, or a store without numbered databases. */
+const singleDb = computed(() => !caps.value.databases)
 const dbCountAssumed = computed(() => !isCluster.value && props.tab.session.server.databases == null)
 const dbOptions = computed(() => {
-  if (isCluster.value) return [{ value: 0, label: 'db0' }]
+  if (singleDb.value) return [{ value: 0, label: 'db0' }]
   const n = props.tab.session.server.databases ?? Math.max(16, ...Object.keys(stats.value ?? {}).map((k) => Number(k) + 1))
   const ids = Array.from({ length: n }, (_, i) => i)
   if (props.tab.db >= n) ids.push(props.tab.db) // the profile db stays listed even beyond the count
@@ -291,7 +301,7 @@ function onImportClose() {
       <span class="flex-1" />
       <span v-if="tab.profile.topology !== 'standalone'" class="rounded border px-1.5 text-[9.5px] font-bold uppercase kh-border">{{ tab.profile.topology }}</span>
       <!-- Wrapper carries the tooltip: a disabled Select doesn't fire hover reliably. -->
-      <span v-tooltip.bottom="isCluster ? 'Cluster supports only db0' : ''" class="flex">
+      <span v-tooltip.bottom="isCluster ? 'Cluster supports only db0' : singleDb ? 'This server has one database' : ''" class="flex">
         <Select
           ref="dbSelect"
           v-model="tab.db"
@@ -301,7 +311,7 @@ function onImportClose() {
           size="small"
           class="w-44"
           aria-label="Database"
-          :disabled="isCluster"
+          :disabled="singleDb"
           :filter="dbOptions.length > 1"
           filter-placeholder="Jump to db…"
           :filter-fields="['label']"
