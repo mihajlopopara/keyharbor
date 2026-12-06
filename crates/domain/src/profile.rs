@@ -4,6 +4,17 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Which kind of store a profile connects to; picks the adapter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, Default)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum StoreKind {
+    /// Redis and stores that speak its protocol: Valkey, KeyDB, Dragonfly,
+    /// Garnet.
+    #[default]
+    Resp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
 #[serde(rename_all = "lowercase")]
 #[ts(export)]
@@ -179,6 +190,9 @@ impl Default for Timeouts {
 pub struct ConnectionProfile {
     pub id: String,
     pub name: String,
+    /// Profiles saved before this field existed are RESP profiles.
+    #[serde(default)]
+    pub kind: StoreKind,
     pub endpoint: Endpoint,
     pub topology: Topology,
     /// ACL username. `None` = legacy `AUTH <password>` / default user.
@@ -209,6 +223,7 @@ impl ConnectionProfile {
         ConnectionProfile {
             id: uuid::Uuid::new_v4().to_string(),
             name: name.into(),
+            kind: StoreKind::Resp,
             endpoint: Endpoint::Tcp {
                 host: host.into(),
                 port,
@@ -422,6 +437,15 @@ mod tests {
         o.remove("sentinel");
         let p: ConnectionProfile = serde_json::from_value(v).unwrap();
         assert!(p.cluster.seeds.is_empty() && p.sentinel.nodes.is_empty());
+    }
+
+    #[test]
+    fn profiles_saved_before_store_kinds_are_resp_profiles() {
+        let mut v = serde_json::to_value(ConnectionProfile::new_tcp("old", "h", 1)).unwrap();
+        assert_eq!(v["kind"], "resp");
+        v.as_object_mut().unwrap().remove("kind");
+        let p: ConnectionProfile = serde_json::from_value(v).unwrap();
+        assert_eq!(p.kind, StoreKind::Resp);
     }
 
     #[test]

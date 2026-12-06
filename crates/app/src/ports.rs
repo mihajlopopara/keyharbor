@@ -25,12 +25,7 @@ use kh_domain::snapshot::{
 use kh_domain::topology::TopologyInfo;
 use kh_domain::value::Arg;
 
-/// Which adapter serves a connection profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StoreKind {
-    /// Redis and the stores that speak its protocol (RESP).
-    Resp,
-}
+pub use kh_domain::profile::StoreKind;
 
 /// Opens sessions for one store kind (Strategy; looked up in the registry).
 #[async_trait]

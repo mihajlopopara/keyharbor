@@ -5,11 +5,16 @@ import type { Environment } from "./Environment";
 import type { Resp } from "./Resp";
 import type { SentinelSettings } from "./SentinelSettings";
 import type { SshSettings } from "./SshSettings";
+import type { StoreKind } from "./StoreKind";
 import type { Timeouts } from "./Timeouts";
 import type { TlsSettings } from "./TlsSettings";
 import type { Topology } from "./Topology";
 
-export type ConnectionProfile = { id: string, name: string, endpoint: Endpoint, topology: Topology, 
+export type ConnectionProfile = { id: string, name: string, 
+/**
+ * Profiles saved before this field existed are RESP profiles.
+ */
+kind: StoreKind, endpoint: Endpoint, topology: Topology, 
 /**
  * ACL username. `None` = legacy `AUTH <password>` / default user.
  */

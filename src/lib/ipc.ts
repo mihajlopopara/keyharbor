@@ -176,6 +176,7 @@ export function newProfile(): ConnectionProfile {
   return {
     id: crypto.randomUUID(),
     name: 'New connection',
+    kind: 'resp',
     endpoint: { kind: 'tcp', host: '127.0.0.1', port: 6379 },
     topology: 'standalone',
     username: null,

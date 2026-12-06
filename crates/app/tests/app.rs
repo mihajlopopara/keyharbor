@@ -37,6 +37,7 @@ impl StoreSession for FakeSession {
             state: ConnState::Connected,
             read_only: false,
             server: ServerSummary::default(),
+            capabilities: Default::default(),
         })
     }
     fn close(&self) -> bool {

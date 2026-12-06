@@ -2,6 +2,7 @@
 //! and by the desktop app; nothing here talks to a store or to the network.
 
 pub mod bulk;
+pub mod capabilities;
 pub mod catalog;
 pub mod classification;
 pub mod command;

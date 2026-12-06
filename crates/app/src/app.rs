@@ -73,11 +73,10 @@ impl App {
         self.drivers.insert(driver.kind(), driver);
     }
 
-    /// Every profile is a RESP profile until profiles carry a store kind.
-    fn driver_for(&self, _profile: &ConnectionProfile) -> EngineResult<&Arc<dyn StoreDriver>> {
+    fn driver_for(&self, profile: &ConnectionProfile) -> EngineResult<&Arc<dyn StoreDriver>> {
         self.drivers
-            .get(&StoreKind::Resp)
-            .ok_or_else(|| EngineError::new(ErrorKind::Internal, "no driver for this kind of store"))
+            .get(&profile.kind)
+            .ok_or_else(|| unsupported(&format!("connections to {:?} stores", profile.kind)))
     }
 
     pub fn session(&self, connection_id: &str) -> EngineResult<Arc<dyn StoreSession>> {

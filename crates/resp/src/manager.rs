@@ -24,6 +24,7 @@ use crate::error::{EngineError, EngineResult, ErrorKind};
 use crate::profile::{ConnectionProfile, Resp, Secrets, Topology};
 use crate::topology::{Backend, NodeTarget, PipelineRoute};
 use crate::value::{approx_size, convert, Limits};
+use kh_domain::capabilities::Capabilities;
 
 pub const MAX_CONCURRENT_OPS_PER_CONNECTION: usize = 16;
 
@@ -34,6 +35,34 @@ pub use kh_domain::session::{ConnState, ServerSummary, SessionInfo};
 pub(crate) type AddressedConn = (MultiplexedConnection, Option<(String, u16)>);
 
 /// A write refused before sending (`NotConnected`: reported as not attempted).
+/// What a RESP session offers: everything, except hash field expiry before
+/// Redis 7.4 and numbered databases on a Cluster or a one-database server.
+pub(crate) fn capabilities(profile: &ConnectionProfile, server: &ServerSummary) -> Capabilities {
+    let version = server.version.as_deref().and_then(|v| {
+        let mut it = v.split('.').map(|p| p.parse::<u32>().ok());
+        Some((it.next()??, it.next().flatten().unwrap_or(0)))
+    });
+    Capabilities {
+        data_types: ["string", "hash", "list", "set", "zset", "stream"]
+            .map(String::from)
+            .to_vec(),
+        key_ttl: true,
+        field_ttl: version.is_some_and(|v| v >= (7, 4)),
+        databases: profile.topology != Topology::Cluster && server.databases.unwrap_or(16) > 1,
+        scan_pattern: true,
+        scan_complete: true,
+        raw_commands: true,
+        console: true,
+        scripting: true,
+        pubsub: true,
+        topology: true,
+        command_catalog: true,
+        bulk: true,
+        snapshots: true,
+        memory_usage: true,
+    }
+}
+
 pub(crate) fn sentinel_refusal(code: &str, message: String) -> EngineError {
     EngineError {
         kind: ErrorKind::NotConnected,
@@ -418,12 +447,14 @@ impl Engine {
     }
 
     fn info_of(&self, s: &Session) -> SessionInfo {
+        let server = s.server.lock().unwrap().clone();
         SessionInfo {
             connection_id: s.id.clone(),
             profile_id: s.profile.id.clone(),
             state: *s.state.lock().unwrap(),
             read_only: s.profile.read_only,
-            server: s.server.lock().unwrap().clone(),
+            capabilities: capabilities(&s.profile, &server),
+            server,
         }
     }
 

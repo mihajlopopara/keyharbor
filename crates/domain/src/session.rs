@@ -3,6 +3,7 @@
 use serde::Serialize;
 use ts_rs::TS;
 
+use crate::capabilities::Capabilities;
 use crate::error::EngineError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -41,6 +42,8 @@ pub struct SessionInfo {
     pub state: ConnState,
     pub read_only: bool,
     pub server: ServerSummary,
+    /// What this session can do; features without a capability are hidden.
+    pub capabilities: Capabilities,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
