@@ -4,6 +4,8 @@
 //! way (Upstash over HTTP).
 
 use async_trait::async_trait;
+/// The reply type pipes return (redis-rs's), for adapters that build replies.
+pub use redis::Value as RespValue;
 use redis::Value;
 
 use crate::error::{EngineError, EngineResult};

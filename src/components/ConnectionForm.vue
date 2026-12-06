@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // Inline connection form (no dialog). Mode switch TCP/IP · Socket · SSH,
-// color swatches, environment, TLS and advanced settings.
+// color swatches, environment, kind of store, TLS and advanced settings.
+// Each kind of store shows only the settings it uses.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useConnections } from '@/stores/connections'
 import InputText from 'primevue/inputtext'
@@ -99,6 +100,32 @@ const addressMapText = computed({
       .filter((x) => x.length === 2 && x[0] && x[1])
       .map(([from, to]) => ({ from: from!, to: to! }))),
 })
+/** Upstash's REST API: a host (https by default) and a token; no topology, SSH or databases. */
+const isUpstash = computed(() => p.value.kind === 'upstash_rest')
+const KINDS = [
+  { l: 'Redis-compatible', v: 'resp' },
+  { l: 'Upstash REST', v: 'upstash_rest' },
+]
+// Only a change made in this form adjusts the fields; loading another profile doesn't.
+watch(
+  () => [p.value, p.value.kind] as const,
+  ([obj, k], [oldObj, old]) => {
+    if (obj !== oldObj || k === old) return
+    if (k === 'upstash_rest') {
+      p.value.topology = 'standalone'
+      p.value.ssh.enabled = false
+      p.value.db = 0
+      p.value.username = null
+      if (p.value.endpoint.kind !== 'tcp') p.value.endpoint = { kind: 'tcp', host: '', port: 443 }
+      else if (p.value.endpoint.port === 6379) p.value.endpoint.port = 443
+      p.value.tls.enabled = true
+      showTls.value = true
+    } else if (p.value.endpoint.kind === 'tcp' && p.value.endpoint.port === 443) {
+      p.value.endpoint.port = 6379
+      p.value.tls.enabled = false
+    }
+  },
+)
 watch(
   () => p.value.topology,
   (t) => {
@@ -219,7 +246,7 @@ async function duplicate() {
       {{ isNew ? 'Enter connection details, or choose a connection on the left' : p.name }}
     </div>
     <div class="flex justify-center">
-      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && p.topology !== 'standalone'" :allow-empty="false" size="small" />
+      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && (p.topology !== 'standalone' || isUpstash)" :allow-empty="false" size="small" />
     </div>
 
     <div class="kh-panel grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-1.5 rounded-lg border kh-border p-4">
@@ -261,11 +288,19 @@ async function duplicate() {
         <datalist id="kh-folders"><option v-for="f in folders" :key="f" :value="f" /></datalist>
       </div>
 
-            <span class="kh-label">Topology</span>
+      <span class="kh-label">Store</span>
       <div class="flex items-center gap-2">
-        <SelectButton v-model="p.topology" :options="[{ l: 'Standalone', v: 'standalone' }, { l: 'Cluster', v: 'cluster' }, { l: 'Sentinel', v: 'sentinel' }]" option-label="l" option-value="v" :allow-empty="false" size="small" />
-        <span v-if="p.topology !== 'standalone'" class="kh-muted text-[11px]">SSH tunnels not available for {{ p.topology }}</span>
+        <SelectButton v-model="p.kind" :options="KINDS" option-label="l" option-value="v" :allow-empty="false" size="small" aria-label="Kind of store" />
+        <span v-if="isUpstash" class="kh-muted text-[11px]">REST API: host and token from the Upstash console</span>
       </div>
+
+      <template v-if="!isUpstash">
+        <span class="kh-label">Topology</span>
+        <div class="flex items-center gap-2">
+          <SelectButton v-model="p.topology" :options="[{ l: 'Standalone', v: 'standalone' }, { l: 'Cluster', v: 'cluster' }, { l: 'Sentinel', v: 'sentinel' }]" option-label="l" option-value="v" :allow-empty="false" size="small" />
+          <span v-if="p.topology !== 'standalone'" class="kh-muted text-[11px]">SSH tunnels not available for {{ p.topology }}</span>
+        </div>
+      </template>
 
       <template v-if="p.topology === 'sentinel'">
         <span class="kh-label self-start pt-1">Sentinels</span>
@@ -281,7 +316,7 @@ async function duplicate() {
       </template>
 
       <template v-if="p.endpoint.kind === 'tcp' && p.topology !== 'sentinel'">
-        <span class="kh-label">{{ p.topology === 'cluster' ? 'Seed host' : 'Redis host' }}</span>
+        <span class="kh-label">{{ isUpstash ? 'REST host' : p.topology === 'cluster' ? 'Seed host' : 'Redis host' }}</span>
         <InputText v-model="p.endpoint.host" size="small" class="kh-mono" />
         <span class="kh-label">Port</span>
         <InputNumber v-model="p.endpoint.port" size="small" :min="1" :max="65535" :use-grouping="false" class="w-28" />
@@ -291,9 +326,11 @@ async function duplicate() {
         <InputText v-model="p.endpoint.path" size="small" class="kh-mono" />
       </template>
 
-      <span class="kh-label">Username</span>
-      <InputText :model-value="p.username ?? ''" size="small" placeholder="default (empty = legacy AUTH)" autocomplete="off" @update:model-value="p.username = $event ?? null" />
-      <span class="kh-label">Password</span>
+      <template v-if="!isUpstash">
+        <span class="kh-label">Username</span>
+        <InputText :model-value="p.username ?? ''" size="small" placeholder="default (empty = legacy AUTH)" autocomplete="off" @update:model-value="p.username = $event ?? null" />
+      </template>
+      <span class="kh-label">{{ isUpstash ? 'REST token' : 'Password' }}</span>
       <InputText v-model="password" type="password" size="small" autocomplete="new-password" :placeholder="p.has_password ? 'stored — leave empty to keep' : 'none'" :disabled="clearPassword" />
       <span />
       <div class="flex gap-4">
@@ -313,7 +350,7 @@ async function duplicate() {
         <span class="kh-label">Database</span>
         <span class="kh-muted">0 — Redis Cluster has a single database</span>
       </template>
-      <template v-else>
+      <template v-else-if="!isUpstash">
         <span class="kh-label">Database</span>
         <InputNumber v-model="p.db" size="small" :min="0" :use-grouping="false" class="w-28" />
       </template>
@@ -361,8 +398,10 @@ async function duplicate() {
         </template>
       </template>
       <template v-if="showAdvanced">
-        <span class="kh-label">Protocol</span>
-        <SelectButton v-model="p.resp" :options="['resp3', 'resp2']" :allow-empty="false" size="small" />
+        <template v-if="!isUpstash">
+          <span class="kh-label">Protocol</span>
+          <SelectButton v-model="p.resp" :options="['resp3', 'resp2']" :allow-empty="false" size="small" />
+        </template>
         <span class="kh-label">Connect timeout</span>
         <div class="flex items-center gap-1"><InputNumber v-model="p.timeouts.connect_ms" size="small" :min="100" :use-grouping="false" class="w-28" /> <span class="kh-muted">ms</span></div>
         <span class="kh-label">Command timeout</span>

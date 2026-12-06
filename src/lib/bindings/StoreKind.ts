@@ -3,4 +3,4 @@
 /**
  * Which kind of store a profile connects to; picks the adapter.
  */
-export type StoreKind = "resp";
+export type StoreKind = "resp" | "upstash_rest";

@@ -34,6 +34,7 @@ use kh_domain::{EngineError, ErrorKind};
 use kh_resp::driver::RespDriver;
 use kh_resp::Engine;
 use kh_storage::{SavedScript, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
+use kh_upstash::UpstashDriver;
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 use ts_rs::TS;
@@ -1011,8 +1012,9 @@ pub fn run() {
             let engine = Arc::new(Engine::with_shared(activity.clone(), library.clone()));
             // Confirmed SSH host keys live here; ~/.ssh/known_hosts is only read.
             engine.set_known_hosts_file(dir.join("known_hosts"));
-            let mut application = App::new(activity, library.clone());
+            let mut application = App::new(activity.clone(), library.clone());
             application.register(Arc::new(RespDriver::new(engine.clone())));
+            application.register(Arc::new(UpstashDriver::new(activity.clone())));
             let snap_dir = dir.join("snapshots");
             if let Err(e) = snap::ensure_private_dir(&snap_dir) {
                 tracing::warn!("snapshot folder: {}", e.message);

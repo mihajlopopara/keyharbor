@@ -1,5 +1,6 @@
 //! Contract tests: one scenario, run through the App and the RESP driver
-//! against every RESP store in the fixtures (Redis, Valkey, Dragonfly). A
+//! against every RESP store in the fixtures (Redis, Valkey, Dragonfly, and
+//! Upstash's REST API through its own driver). A
 //! store that can't do something must say so in its capabilities instead of
 //! failing here.
 //! Run with: scripts/dev.sh cargo test -p kh-resp --test contract
@@ -14,18 +15,20 @@ use kh_app::App;
 use kh_resp::command::{CommandOutcome, Element, ElementRef, KeyCommand};
 use kh_resp::driver::RespDriver;
 use kh_resp::keyspace::{LoadRequest, ScanRequest};
-use kh_resp::profile::{ConnectionProfile, Secrets};
+use kh_resp::profile::{ConnectionProfile, Secrets, StoreKind};
 use kh_resp::snapshot::{
     CaptureRequest, CaptureScope, CompareRequest, ConflictPolicy, FieldTtlFallback, RestorePlanRequest,
     RestoreRunRequest, TtlPolicy,
 };
 use kh_resp::value::Arg;
 use kh_resp::Engine;
+use kh_upstash::UpstashDriver;
 
 const STORES: &[(&str, &str)] = &[
     ("redis", "KH_TEST_REDIS_URL"),
     ("valkey", "KH_TEST_VALKEY_URL"),
     ("dragonfly", "KH_TEST_DRAGONFLY_URL"),
+    ("upstash", "KH_TEST_UPSTASH_URL"),
 ];
 
 fn rid() -> String {
@@ -53,13 +56,23 @@ fn urls() -> Vec<(&'static str, String)> {
     out
 }
 
-async fn open(url: &str) -> (App, String) {
+async fn open(store: &str, url: &str) -> (App, String) {
     let log = Arc::new(ActivityLog::default());
     let library = Arc::new(SnapshotLibrary::default());
     let engine = Arc::new(Engine::with_shared(log.clone(), library.clone()));
-    let mut app = App::new(log, library);
+    let mut app = App::new(log.clone(), library);
     app.register(Arc::new(RespDriver::new(engine)));
-    let (p, pw) = ConnectionProfile::from_uri("contract", url).unwrap();
+    app.register(Arc::new(UpstashDriver::new(log)));
+    let (p, pw) = if store == "upstash" {
+        // http://host:port of the REST API; the token is the password.
+        let hp = url.trim_start_matches("http://");
+        let (host, port) = hp.split_once(':').unwrap();
+        let mut p = ConnectionProfile::new_tcp("contract", host, port.parse().unwrap());
+        p.kind = StoreKind::UpstashRest;
+        (p, std::env::var("KH_TEST_UPSTASH_TOKEN").ok())
+    } else {
+        ConnectionProfile::from_uri("contract", url).unwrap()
+    };
     let secrets = Secrets {
         password: pw,
         ..Default::default()
@@ -83,7 +96,7 @@ fn decode(a: &kh_resp::value::Blob) -> String {
 #[tokio::test]
 async fn every_resp_store_passes_the_key_contract() {
     for (store, url) in urls() {
-        let (app, c) = open(&url).await;
+        let (app, c) = open(store, &url).await;
         let info = app.sessions().pop().unwrap();
         let caps = &info.capabilities;
         eprintln!(

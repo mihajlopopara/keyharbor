@@ -13,6 +13,9 @@ pub enum StoreKind {
     /// Garnet.
     #[default]
     Resp,
+    /// Upstash (and compatible servers) over its REST API: the endpoint is
+    /// the REST host (TLS = https), the password is the REST token.
+    UpstashRest,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

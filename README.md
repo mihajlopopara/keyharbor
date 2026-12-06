@@ -26,10 +26,11 @@ Desktop Redis client (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works di
 | `crates/app` (`kh-app`) | Application layer: the ports a store adapter implements (`StoreDriver`, `StoreSession` and optional capabilities), the `App` facade that routes every request, the activity log and the snapshot file library. |
 | `crates/resp` (`kh-resp`) | Adapter for Redis and RESP-compatible stores: connections, Cluster/Sentinel routing, typed RESP replies, command catalog, slot math, diagnostics, key commands, snapshot capture/compare/restore. |
 | `crates/transport` (`kh-transport`) | Transports shared by TCP adapters: SSH tunnels with host key checks. |
+| `crates/upstash` (`kh-upstash`) | Adapter for Upstash's REST API: RESP commands as JSON over HTTPS, reusing `kh-resp`'s key logic through its `RespPipe` transport port. |
 | `crates/storage` (`kh-storage`) | SQLite (profiles, settings) with versioned migrations; OS credential store with session-only fallback. |
 | `src-tauri` | Desktop shell: IPC commands, window ownership checks, capabilities/CSP. |
 | `src` | Vue 3 frontend. `src/lib/bindings` is generated from Rust (ts-rs) — do not edit. |
-| `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, an OpenSSH bastion, a 3+3 Cluster, a Sentinel setup (primary, replica, 3 sentinels), and Valkey 8.1 and Dragonfly 2.1 for the RESP contract tests (`crates/resp/tests/contract.rs`). |
+| `docker/`, `docker-compose.yml` | Toolchain image and fixtures: Redis standalone 8.2, ACL 7.4, 6.2, TLS/mTLS 8.2, an OpenSSH bastion, a 3+3 Cluster, a Sentinel setup (primary, replica, 3 sentinels), Valkey 8.1, Dragonfly 2.1 and an Upstash-compatible REST server (serverless-redis-http) for the contract tests (`crates/resp/tests/contract.rs`). |
 
 ## Build and test (Docker — no local Rust needed)
 

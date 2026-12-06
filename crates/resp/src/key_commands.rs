@@ -197,6 +197,8 @@ fn outcome(read: Read, v: &Value) -> EngineResult<CommandOutcome> {
         (Read::Cas, Value::Int(-1)) | (Read::RenameNx, Value::Int(0)) => CommandOutcome::NameTaken,
         (Read::SetNx, Value::Okay) => CommandOutcome::Applied,
         (Read::SetNx, Value::SimpleString(s)) if s == "OK" => CommandOutcome::Applied,
+        // Transports that return every string as bulk (Upstash's base64 mode).
+        (Read::SetNx, Value::BulkString(b)) if b == b"OK" => CommandOutcome::Applied,
         (Read::SetNx, Value::Nil) => CommandOutcome::KeyExists,
         _ => return Err(unexpected()),
     })
