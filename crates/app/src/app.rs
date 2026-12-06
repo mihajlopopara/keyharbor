@@ -24,7 +24,9 @@ use kh_domain::topology::TopologyInfo;
 use kh_domain::value::Arg;
 
 use crate::activity::ActivityLog;
+use crate::persistence::CatalogCache;
 use crate::ports::{StoreDriver, StoreKind, StoreSession};
+use crate::profiles::{Profiles, SecretInput};
 use crate::snapshot_files::SnapshotLibrary;
 
 /// Things created on a session and addressed by their own id afterwards.
@@ -120,6 +122,33 @@ impl App {
             .ok_or_else(|| EngineError::new(ErrorKind::NotConnected, "the connection closed while opening"))?;
         self.sessions.write().unwrap().insert(session.id().to_string(), session);
         Ok(info)
+    }
+
+    /// Opens a saved profile with its stored secrets (typed ones win) and
+    /// records that it was used.
+    pub async fn open_profile(
+        &self,
+        profiles: &Profiles,
+        profile_id: &str,
+        input: SecretInput,
+    ) -> EngineResult<SessionInfo> {
+        let profile = profiles.get(profile_id).await?;
+        let secrets = profiles.secrets_for(&profile, input).await?;
+        let info = self.connect(profile, secrets).await?;
+        // Only the "recently used" order depends on it.
+        let _ = profiles.touch(profile_id).await;
+        Ok(info)
+    }
+
+    /// Checks a (possibly unsaved) profile step by step.
+    pub async fn test_profile(
+        &self,
+        profiles: &Profiles,
+        profile: ConnectionProfile,
+        input: SecretInput,
+    ) -> EngineResult<Vec<DiagResult>> {
+        let secrets = profiles.secrets_for(&profile, input).await?;
+        self.diagnose(profile, secrets).await
     }
 
     pub fn disconnect(&self, connection_id: &str) -> bool {
@@ -298,6 +327,61 @@ impl App {
     pub async fn failover(&self, connection_id: &str) -> EngineResult<String> {
         let s = self.session(connection_id)?;
         s.topology().ok_or_else(|| unsupported("failover"))?.failover().await
+    }
+
+    /// The command catalog of a connection. Without `refresh`, the session's
+    /// catalog (or the cached server data for this profile, server and
+    /// version) is reused; with it, the server is asked again. When the
+    /// server refuses, the built-in list is shown with a warning.
+    pub async fn catalog(
+        &self,
+        connection_id: &str,
+        refresh: bool,
+        cache: Arc<dyn CatalogCache>,
+    ) -> EngineResult<CommandCatalog> {
+        if !refresh {
+            if let Some(c) = self.catalog_current(connection_id)? {
+                return Ok(c);
+            }
+        }
+        let identity = self.catalog_identity(connection_id)?;
+        let mut warnings = vec![];
+        let cached: Option<ServerCommands> = match (&identity, refresh) {
+            (Some(id), false) => {
+                let (cache, id) = (cache.clone(), id.clone());
+                tokio::task::spawn_blocking(move || cache.get(&id))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .flatten()
+                    .and_then(|json| serde_json::from_str(&json).ok())
+            }
+            _ => None,
+        };
+        let (server, from_cache) = match cached {
+            Some(c) => (Some(c), true),
+            None => match self.catalog_fetch(connection_id).await {
+                Ok(fresh) => {
+                    if let Some(id) = identity {
+                        let profile_id = id.split('|').next().unwrap_or_default().to_string();
+                        let json = serde_json::to_string(&fresh)
+                            .map_err(|e| EngineError::new(ErrorKind::Internal, e.to_string()))?;
+                        // A cache write failure only costs a refetch next time.
+                        let _ = tokio::task::spawn_blocking(move || cache.put(&id, &profile_id, &json)).await;
+                    }
+                    (Some(fresh), false)
+                }
+                Err(e) if matches!(e.kind, ErrorKind::NotConnected | ErrorKind::Cancelled) => return Err(e),
+                Err(e) => {
+                    warnings.push(format!(
+                        "COMMAND failed ({}); showing KeyHarbor's built-in command list",
+                        e.message
+                    ));
+                    (None, false)
+                }
+            },
+        };
+        self.catalog_build(connection_id, server, from_cache, warnings).await
     }
 
     pub fn catalog_current(&self, connection_id: &str) -> EngineResult<Option<CommandCatalog>> {

@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use kh_app::activity::ActivityEntry;
 use kh_app::activity::ActivityLog;
+use kh_app::profiles::{Profiles, SecretInput};
 use kh_app::snapshot_files as snap;
 use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
 use kh_domain::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
-use kh_domain::catalog::{CommandCatalog, ServerCommands};
+use kh_domain::catalog::CommandCatalog;
 use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
-use kh_domain::profile::{ConnectionProfile, Secrets};
+use kh_domain::profile::ConnectionProfile;
 use kh_domain::pubsub::PubSubPoll;
 use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
 use kh_domain::session::{DiagResult, SessionInfo};
@@ -30,7 +31,7 @@ use kh_domain::value::Arg;
 use kh_domain::{EngineError, ErrorKind};
 use kh_resp::driver::RespDriver;
 use kh_resp::Engine;
-use kh_storage::{SavedScript, SecretKind, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
+use kh_storage::{SavedScript, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
 use serde::Serialize;
 use tauri::{Manager, State, WebviewWindow};
 use ts_rs::TS;
@@ -40,8 +41,8 @@ const MAIN_WINDOW: &str = "main";
 pub struct AppState {
     /// Every store operation goes through the application facade.
     app: Arc<App>,
+    profiles: Profiles,
     store: Arc<Store>,
-    secrets: Arc<SecretStore>,
     /// connection id -> owning window label.
     owners: Mutex<HashMap<String, String>>,
     data_dir: String,
@@ -92,13 +93,13 @@ impl AppState {
         }
     }
 
-    /// Run blocking SQLite / keyring work off the async runtime.
+    /// Run blocking SQLite work off the async runtime.
     async fn blocking<T: Send + 'static>(
         &self,
-        f: impl FnOnce(Arc<Store>, Arc<SecretStore>) -> CmdResult<T> + Send + 'static,
+        f: impl FnOnce(Arc<Store>) -> CmdResult<T> + Send + 'static,
     ) -> CmdResult<T> {
-        let (s, k) = (self.store.clone(), self.secrets.clone());
-        tokio::task::spawn_blocking(move || f(s, k)).await.map_err(internal)?
+        let s = self.store.clone();
+        tokio::task::spawn_blocking(move || f(s)).await.map_err(internal)?
     }
 }
 
@@ -114,7 +115,7 @@ pub struct AppInfo {
 #[tauri::command]
 async fn app_info(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<AppInfo> {
     require_main(&window)?;
-    let v = state.blocking(|s, _| s.schema_version().map_err(storage_err)).await?;
+    let v = state.blocking(|s| s.schema_version().map_err(storage_err)).await?;
     Ok(AppInfo {
         version: env!("CARGO_PKG_VERSION").into(),
         data_dir: state.data_dir.clone(),
@@ -126,7 +127,7 @@ async fn app_info(window: WebviewWindow, state: State<'_, AppState>) -> CmdResul
 #[tauri::command]
 async fn profiles_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Vec<StoredProfile>> {
     require_main(&window)?;
-    state.blocking(|s, _| s.list_profiles().map_err(storage_err)).await
+    state.profiles.list().await
 }
 
 /// Save a profile. `password`: `None` = leave stored secret untouched,
@@ -135,58 +136,26 @@ async fn profiles_list(window: WebviewWindow, state: State<'_, AppState>) -> Cmd
 async fn profile_save(
     window: WebviewWindow,
     state: State<'_, AppState>,
-    mut profile: ConnectionProfile,
+    profile: ConnectionProfile,
     password: Option<String>,
     remember: bool,
     ssh_secret: Option<String>,
     sentinel_password: Option<String>,
 ) -> CmdResult<Option<SecretStatus>> {
     require_main(&window)?;
-    state
-        .blocking(move |s, k| {
-            if let Some(sec) = sentinel_password.as_deref().filter(|x| !x.is_empty()) {
-                k.set(&profile.id, SecretKind::SentinelPassword, sec, remember);
-                profile.sentinel.has_password = true;
-            }
-            if let Some(sec) = ssh_secret.as_deref().filter(|x| !x.is_empty()) {
-                let kind = match profile.ssh.auth {
-                    kh_domain::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
-                    _ => SecretKind::SshPassword,
-                };
-                k.set(&profile.id, kind, sec, remember);
-                profile.ssh.has_secret = true;
-            }
-            let status = match password.as_deref() {
-                None => None,
-                Some("") => {
-                    k.delete_all(&profile.id).map_err(storage_err)?;
-                    profile.has_password = false;
-                    None
-                }
-                Some(pw) => {
-                    profile.has_password = true;
-                    Some(k.set(&profile.id, SecretKind::Password, pw, remember))
-                }
-            };
-            s.save_profile(&profile).map_err(storage_err)?;
-            Ok(status)
-        })
-        .await
+    let input = SecretInput {
+        password,
+        ssh_secret,
+        sentinel_password,
+        trust_host_key: None,
+    };
+    state.profiles.save(profile, input, remember).await
 }
 
 #[tauri::command]
 async fn profile_delete(window: WebviewWindow, state: State<'_, AppState>, id: String) -> CmdResult<bool> {
     require_main(&window)?;
-    state
-        .blocking(move |s, k| {
-            // Keyring failures must not keep a deleted profile alive; report them instead.
-            let deleted = s.delete_profile(&id).map_err(storage_err)?;
-            if let Err(e) = k.delete_all(&id) {
-                tracing::warn!(profile = %id, "could not remove stored secrets: {e}");
-            }
-            Ok(deleted)
-        })
-        .await
+    state.profiles.delete(&id).await
 }
 
 #[tauri::command]
@@ -196,9 +165,7 @@ async fn profile_duplicate(
     id: String,
 ) -> CmdResult<ConnectionProfile> {
     require_main(&window)?;
-    state
-        .blocking(move |s, _| s.duplicate_profile(&id).map_err(storage_err))
-        .await
+    state.profiles.duplicate(&id).await
 }
 
 #[derive(Serialize, TS)]
@@ -221,9 +188,7 @@ fn profile_from_uri(window: WebviewWindow, name: String, uri: String) -> CmdResu
 #[tauri::command]
 async fn profiles_export(window: WebviewWindow, state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<String> {
     require_main(&window)?;
-    state
-        .blocking(move |s, _| s.export_profiles(&ids).map_err(storage_err))
-        .await
+    state.profiles.export(ids).await
 }
 
 #[tauri::command]
@@ -233,62 +198,7 @@ async fn profiles_import(
     json: String,
 ) -> CmdResult<Vec<ConnectionProfile>> {
     require_main(&window)?;
-    state
-        .blocking(move |s, _| {
-            s.import_profiles(&json)
-                .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))
-        })
-        .await
-}
-
-async fn secrets_for(
-    state: &AppState,
-    profile: &ConnectionProfile,
-    override_pw: Option<String>,
-    override_ssh: Option<String>,
-    trust_host_key: Option<String>,
-) -> CmdResult<Secrets> {
-    let id = profile.id.clone();
-    let need_pw = override_pw.is_none() && profile.has_password;
-    let ssh_kind = match profile.ssh.auth {
-        kh_domain::profile::SshAuth::Key => SecretKind::SshKeyPassphrase,
-        _ => SecretKind::SshPassword,
-    };
-    let need_ssh = profile.ssh.enabled && override_ssh.is_none() && profile.ssh.has_secret;
-    let need_sentinel = profile.topology == kh_domain::profile::Topology::Sentinel && profile.sentinel.has_password;
-    let (stored_pw, stored_ssh, stored_sentinel) = state
-        .blocking(move |_, k| {
-            let pw = if need_pw {
-                k.get(&id, SecretKind::Password).map_err(storage_err)?
-            } else {
-                None
-            };
-            let ssh = if need_ssh {
-                k.get(&id, ssh_kind).map_err(storage_err)?
-            } else {
-                None
-            };
-            let sen = if need_sentinel {
-                k.get(&id, SecretKind::SentinelPassword).map_err(storage_err)?
-            } else {
-                None
-            };
-            Ok((pw, ssh, sen))
-        })
-        .await?;
-    if need_pw && stored_pw.is_none() {
-        return Err(EngineError::new(
-            ErrorKind::Auth,
-            "password is not stored for this profile; enter it to connect",
-        ));
-    }
-    Ok(Secrets {
-        password: override_pw.or(stored_pw),
-        ssh_secret: override_ssh.or(stored_ssh),
-        sentinel_password: stored_sentinel,
-        ssh_accept_host_key: trust_host_key,
-        ..Default::default()
-    })
+    state.profiles.import(json).await
 }
 
 #[tauri::command]
@@ -302,11 +212,13 @@ async fn connection_test(
     sentinel_password: Option<String>,
 ) -> CmdResult<Vec<DiagResult>> {
     require_main(&window)?;
-    let mut secrets = secrets_for(&state, &profile, password, ssh_secret, trust_host_key).await?;
-    if let Some(sp) = sentinel_password.filter(|x| !x.is_empty()) {
-        secrets.sentinel_password = Some(sp);
-    }
-    state.app.diagnose(profile, secrets).await
+    let input = SecretInput {
+        password,
+        ssh_secret,
+        sentinel_password,
+        trust_host_key,
+    };
+    state.app.test_profile(&state.profiles, profile, input).await
 }
 
 #[tauri::command]
@@ -318,20 +230,17 @@ async fn connection_open(
     trust_host_key: Option<String>,
 ) -> CmdResult<SessionInfo> {
     require_main(&window)?;
-    let pid = profile_id.clone();
-    let profile = state
-        .blocking(move |s, _| s.get_profile(&pid).map_err(storage_err))
-        .await?;
-    let secrets = secrets_for(&state, &profile, password, None, trust_host_key).await?;
-    let info = state.app.connect(profile, secrets).await?;
+    let input = SecretInput {
+        password,
+        trust_host_key,
+        ..Default::default()
+    };
+    let info = state.app.open_profile(&state.profiles, &profile_id, input).await?;
     state
         .owners
         .lock()
         .unwrap()
         .insert(info.connection_id.clone(), window.label().to_string());
-    let _ = state
-        .blocking(move |s, _| s.touch_profile(&profile_id).map_err(storage_err))
-        .await;
     Ok(info)
 }
 
@@ -423,9 +332,7 @@ async fn settings_get(
     key: String,
 ) -> CmdResult<Option<serde_json::Value>> {
     require_main(&window)?;
-    state
-        .blocking(move |s, _| s.get_setting(&key).map_err(storage_err))
-        .await
+    state.blocking(move |s| s.get_setting(&key).map_err(storage_err)).await
 }
 
 #[tauri::command]
@@ -443,7 +350,7 @@ async fn settings_set(
         ));
     }
     state
-        .blocking(move |s, _| s.set_setting(&key, &value).map_err(storage_err))
+        .blocking(move |s| s.set_setting(&key, &value).map_err(storage_err))
         .await
 }
 
@@ -660,51 +567,7 @@ async fn catalog_get(
     refresh: bool,
 ) -> CmdResult<CommandCatalog> {
     state.check_owner(&window, &connection_id)?;
-    let app = state.app.clone();
-    if !refresh {
-        if let Some(c) = app.catalog_current(&connection_id)? {
-            return Ok(c);
-        }
-    }
-    let identity = app.catalog_identity(&connection_id)?;
-    let mut warnings = vec![];
-    let cached: Option<ServerCommands> = match (&identity, refresh) {
-        (Some(id), false) => {
-            let id = id.clone();
-            state
-                .blocking(move |s, _| s.catalog_get(&id).map_err(storage_err))
-                .await
-                .ok()
-                .flatten()
-                .and_then(|json| serde_json::from_str(&json).ok())
-        }
-        _ => None,
-    };
-    let (server, from_cache) = match cached {
-        Some(c) => (Some(c), true),
-        None => match app.catalog_fetch(&connection_id).await {
-            Ok(fresh) => {
-                if let Some(id) = identity {
-                    let profile_id = id.split('|').next().unwrap_or_default().to_string();
-                    let json = serde_json::to_string(&fresh).map_err(internal)?;
-                    // A cache write failure only costs a refetch next time.
-                    let _ = state
-                        .blocking(move |s, _| s.catalog_put(&id, &profile_id, &json).map_err(storage_err))
-                        .await;
-                }
-                (Some(fresh), false)
-            }
-            Err(e) if matches!(e.kind, ErrorKind::NotConnected | ErrorKind::Cancelled) => return Err(e),
-            Err(e) => {
-                warnings.push(format!(
-                    "COMMAND failed ({}); showing KeyHarbor's built-in command list",
-                    e.message
-                ));
-                (None, false)
-            }
-        },
-    };
-    app.catalog_build(&connection_id, server, from_cache, warnings).await
+    state.app.catalog(&connection_id, refresh, state.store.clone()).await
 }
 
 #[tauri::command]
@@ -721,23 +584,21 @@ fn activity_since(
 #[tauri::command]
 async fn scripts_list(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<Vec<SavedScript>> {
     require_main(&window)?;
-    state.blocking(|s, _| s.list_scripts().map_err(storage_err)).await
+    state.blocking(|s| s.list_scripts().map_err(storage_err)).await
 }
 
 #[tauri::command]
 async fn script_save(window: WebviewWindow, state: State<'_, AppState>, script: SavedScript) -> CmdResult<SavedScript> {
     require_main(&window)?;
     state
-        .blocking(move |s, _| s.save_script(&script).map_err(storage_err))
+        .blocking(move |s| s.save_script(&script).map_err(storage_err))
         .await
 }
 
 #[tauri::command]
 async fn script_delete(window: WebviewWindow, state: State<'_, AppState>, id: String) -> CmdResult<bool> {
     require_main(&window)?;
-    state
-        .blocking(move |s, _| s.delete_script(&id).map_err(storage_err))
-        .await
+    state.blocking(move |s| s.delete_script(&id).map_err(storage_err)).await
 }
 
 // ------------------------------------------------------------------ snapshots
@@ -762,7 +623,7 @@ fn snapshot_file(state: &AppState, s: &SnapshotSummary) -> CmdResult<PathBuf> {
 
 async fn snapshot_entry(state: &AppState, id: String) -> CmdResult<SnapshotSummary> {
     state
-        .blocking(move |s, _| s.snapshot_get(&id).map_err(storage_err))
+        .blocking(move |s| s.snapshot_get(&id).map_err(storage_err))
         .await?
         .ok_or_else(|| EngineError::new(ErrorKind::InvalidInput, "this snapshot is no longer in the library"))
 }
@@ -779,7 +640,7 @@ fn with_local_status(state: &AppState, mut s: SnapshotSummary, profiles: &HashSe
 
 async fn profile_ids(state: &AppState) -> CmdResult<HashSet<String>> {
     Ok(state
-        .blocking(|s, _| s.list_profiles().map_err(storage_err))
+        .blocking(|s| s.list_profiles().map_err(storage_err))
         .await?
         .into_iter()
         .map(|p| p.profile.id)
@@ -799,7 +660,7 @@ async fn snapshot_list(
     require_main(&window)?;
     let profiles = profile_ids(&state).await?;
     let rows = state
-        .blocking(move |s, _| {
+        .blocking(move |s| {
             s.snapshot_list(filter.profile_id.as_deref(), filter.kind)
                 .map_err(storage_err)
         })
@@ -869,7 +730,7 @@ async fn snapshot_rename(
     }
     let profiles = profile_ids(&state).await?;
     let row = state
-        .blocking(move |s, _| {
+        .blocking(move |s| {
             s.snapshot_update(&id, |x| {
                 x.name = name;
                 Ok(())
@@ -897,7 +758,7 @@ async fn snapshot_set_note(
     }
     let profiles = profile_ids(&state).await?;
     let row = state
-        .blocking(move |s, _| {
+        .blocking(move |s| {
             s.snapshot_update(&id, |x| {
                 x.note = note;
                 Ok(())
@@ -915,7 +776,7 @@ async fn snapshot_delete(window: WebviewWindow, state: State<'_, AppState>, id: 
     let row = match state
         .blocking({
             let id = id.clone();
-            move |s, _| s.snapshot_get(&id).map_err(storage_err)
+            move |s| s.snapshot_get(&id).map_err(storage_err)
         })
         .await?
     {
@@ -930,7 +791,7 @@ async fn snapshot_delete(window: WebviewWindow, state: State<'_, AppState>, id: 
         Err(e) => return Err(internal(format!("cannot delete {}: {e}", path.display()))),
     }
     state
-        .blocking(move |s, _| s.snapshot_delete(&id).map_err(storage_err))
+        .blocking(move |s| s.snapshot_delete(&id).map_err(storage_err))
         .await
 }
 
@@ -940,7 +801,7 @@ async fn snapshot_delete(window: WebviewWindow, state: State<'_, AppState>, id: 
 async fn snapshot_rebuild_index(window: WebviewWindow, state: State<'_, AppState>) -> CmdResult<RebuildReport> {
     require_main(&window)?;
     let old: HashMap<String, SnapshotSummary> = state
-        .blocking(|s, _| s.snapshot_list(None, None).map_err(storage_err))
+        .blocking(|s| s.snapshot_list(None, None).map_err(storage_err))
         .await?
         .into_iter()
         .map(|r| (r.id.clone(), r))
@@ -997,7 +858,7 @@ async fn snapshot_rebuild_index(window: WebviewWindow, state: State<'_, AppState
     .await?;
     let n = rows.len();
     state
-        .blocking(move |s, _| s.snapshot_replace_all(&rows).map_err(storage_err))
+        .blocking(move |s| s.snapshot_replace_all(&rows).map_err(storage_err))
         .await?;
     Ok(RebuildReport {
         snapshots: n as f64,
@@ -1028,7 +889,7 @@ fn snapshot_reveal_folder(window: WebviewWindow, state: State<'_, AppState>) -> 
 
 async fn load_snapshot_settings(state: &AppState) -> CmdResult<SnapshotSettings> {
     let (auto, usage) = state
-        .blocking(|s, _| {
+        .blocking(|s| {
             Ok((
                 s.snapshot_settings().map_err(storage_err)?,
                 s.snapshot_usage().map_err(storage_err)?,
@@ -1062,7 +923,7 @@ async fn snapshot_settings_set(
         .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e))?;
     let auto = settings.auto;
     state
-        .blocking(move |s, _| s.set_snapshot_settings(&auto).map_err(storage_err))
+        .blocking(move |s| s.set_snapshot_settings(&auto).map_err(storage_err))
         .await?;
     // Lowered limits apply at once (the Settings dialog asks first).
     apply_retention(&state, String::new()).await;
@@ -1082,10 +943,7 @@ async fn snapshot_capture(
     summary.source_profile_exists = true;
     let row = summary.clone();
     let path = snapshot_file(&state, &row)?;
-    if let Err(e) = state
-        .blocking(move |s, _| s.snapshot_put(&row).map_err(storage_err))
-        .await
-    {
+    if let Err(e) = state.blocking(move |s| s.snapshot_put(&row).map_err(storage_err)).await {
         let _ = std::fs::remove_file(&path);
         return Err(e);
     }
@@ -1249,7 +1107,7 @@ async fn snapshot_import_wait(
     let profiles = profile_ids(&state).await?;
     let hash = v.file_hash.clone();
     if let Some(dup) = state
-        .blocking(move |s, _| s.snapshot_by_hash(&hash).map_err(storage_err))
+        .blocking(move |s| s.snapshot_by_hash(&hash).map_err(storage_err))
         .await?
     {
         return Ok(ImportResult::DuplicateOf(Box::new(with_local_status(
@@ -1260,7 +1118,7 @@ async fn snapshot_import_wait(
     let taken = {
         let id = id.clone();
         state
-            .blocking(move |s, _| s.snapshot_get(&id).map_err(storage_err))
+            .blocking(move |s| s.snapshot_get(&id).map_err(storage_err))
             .await?
     };
     if uuid::Uuid::parse_str(&id).is_err() || taken.is_some() || state.snap_dir.join(format!("{id}.khsnap")).exists() {
@@ -1285,10 +1143,7 @@ async fn snapshot_import_wait(
     // the automatic retention (a far-future creation time would evict real undo copies).
     row.kind = SnapshotKind::Manual;
     let put = row.clone();
-    if let Err(e) = state
-        .blocking(move |s, _| s.snapshot_put(&put).map_err(storage_err))
-        .await
-    {
+    if let Err(e) = state.blocking(move |s| s.snapshot_put(&put).map_err(storage_err)).await {
         let _ = std::fs::remove_file(&dest);
         return Err(e);
     }
@@ -1474,7 +1329,7 @@ fn restore_discard(window: WebviewWindow, state: State<'_, AppState>, plan_id: S
 async fn apply_retention(state: &AppState, keep_id: String) {
     let dir = state.snap_dir.clone();
     let r = state
-        .blocking(move |s, _| {
+        .blocking(move |s| {
             let a = s.snapshot_settings().map_err(storage_err)?;
             s.snapshot_enforce_retention(&dir, a.keep_count, a.keep_bytes, Some(&keep_id))
                 .map_err(storage_err)
@@ -1500,16 +1355,14 @@ async fn undo_capture(
     req: UndoCaptureRequest,
 ) -> CmdResult<UndoCaptureResult> {
     state.check_owner(&window, &req.connection_id)?;
-    let settings = state
-        .blocking(|s, _| s.snapshot_settings().map_err(storage_err))
-        .await?;
+    let settings = state.blocking(|s| s.snapshot_settings().map_err(storage_err)).await?;
     let mut r = state.app.undo_capture(req, &settings, &state.snap_dir).await?;
     if let Some(s) = r.snapshot.as_mut() {
         s.source_profile_exists = true;
         let row = s.clone();
         let path = snapshot_file(&state, &row)?;
         if let Err(e) = state
-            .blocking(move |st, _| st.snapshot_put(&row).map_err(storage_err))
+            .blocking(move |st| st.snapshot_put(&row).map_err(storage_err))
             .await
         {
             let _ = std::fs::remove_file(&path);
@@ -1554,10 +1407,12 @@ pub fn run() {
                 tracing::info!("removed {n} unfinished import file(s)");
             }
             tracing::info!(data_dir = %dir.display(), "storage ready");
+            let store = Arc::new(store);
+            let secrets = Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop"))));
             app.manage(AppState {
                 app: Arc::new(application),
-                store: Arc::new(store),
-                secrets: Arc::new(SecretStore::new(Box::new(SystemKeyring::new("dev.keyharbor.desktop")))),
+                profiles: Profiles::new(store.clone(), secrets),
+                store,
                 owners: Mutex::new(HashMap::new()),
                 data_dir: dir.display().to_string(),
                 snap_dir,

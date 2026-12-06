@@ -12,6 +12,7 @@ pub mod parser;
 pub mod profile;
 pub mod pubsub;
 pub mod raw;
+pub mod secrets;
 pub mod session;
 pub mod snapshot;
 pub mod topology;

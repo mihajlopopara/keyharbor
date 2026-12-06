@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 keyring = "4.2.0"
+kh-app = { path = "../app" }
 kh-domain = { path = "../domain" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

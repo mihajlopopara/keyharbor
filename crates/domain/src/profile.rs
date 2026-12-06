@@ -349,6 +349,25 @@ impl std::fmt::Debug for Secrets {
     }
 }
 
+#[derive(Debug, Clone, Serialize, TS)]
+#[ts(export)]
+pub struct StoredProfile {
+    pub profile: ConnectionProfile,
+    /// Unix millis, as string-free number (always < 2^53).
+    pub last_used_at: Option<f64>,
+}
+
+/// Versioned, secret-free profile export.
+#[derive(Debug, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ProfileExport {
+    pub format: String,
+    pub version: u32,
+    pub profiles: Vec<ConnectionProfile>,
+}
+
+pub const EXPORT_FORMAT: &str = "keyharbor.profiles";
+
 #[cfg(test)]
 mod tests {
     use super::*;

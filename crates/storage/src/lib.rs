@@ -7,6 +7,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
+pub use kh_domain::profile::{ProfileExport, StoredProfile, EXPORT_FORMAT};
+pub use kh_domain::secrets::{SecretBackend, SecretKind, SecretStatus};
+
+use kh_app::persistence::{CatalogCache, ProfileRepository, SecretVault};
+use kh_domain::error::{EngineError, EngineResult, ErrorKind};
 use kh_domain::profile::ConnectionProfile;
 use kh_domain::snapshot::{AutoSnapshotSettings, SnapshotKind, SnapshotSummary, SnapshotUsage};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -84,25 +89,6 @@ fn now() -> i64 {
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
-
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct StoredProfile {
-    pub profile: ConnectionProfile,
-    /// Unix millis, as string-free number (always < 2^53).
-    pub last_used_at: Option<f64>,
-}
-
-/// Versioned, secret-free profile export.
-#[derive(Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct ProfileExport {
-    pub format: String,
-    pub version: u32,
-    pub profiles: Vec<ConnectionProfile>,
-}
-
-pub const EXPORT_FORMAT: &str = "keyharbor.profiles";
 
 pub struct Store {
     db: Mutex<Connection>,
@@ -593,46 +579,16 @@ impl Store {
 
 // ---------------------------------------------------------------- secrets
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum SecretKind {
-    Password,
-    ClientKeyPassphrase,
-    SshPassword,
-    SshKeyPassphrase,
-    SentinelPassword,
-}
-
-impl SecretKind {
-    fn tag(self) -> &'static str {
-        match self {
-            SecretKind::Password => "password",
-            SecretKind::ClientKeyPassphrase => "tls-key-passphrase",
-            SecretKind::SshPassword => "ssh-password",
-            SecretKind::SshKeyPassphrase => "ssh-key-passphrase",
-            SecretKind::SentinelPassword => "sentinel-password",
-        }
+/// Account suffix of a secret in the OS credential store (stable: renaming
+/// it would orphan stored secrets).
+fn tag(kind: SecretKind) -> &'static str {
+    match kind {
+        SecretKind::Password => "password",
+        SecretKind::ClientKeyPassphrase => "tls-key-passphrase",
+        SecretKind::SshPassword => "ssh-password",
+        SecretKind::SshKeyPassphrase => "ssh-key-passphrase",
+        SecretKind::SentinelPassword => "sentinel-password",
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(export)]
-pub enum SecretBackend {
-    /// macOS Keychain / Windows Credential Manager / Secret Service.
-    Os,
-    /// Memory only; forgotten when the app exits.
-    Session,
-}
-
-/// Where a secret ended up after `set`.
-#[derive(Debug, Clone, Serialize, TS)]
-#[ts(export)]
-pub struct SecretStatus {
-    pub backend: SecretBackend,
-    /// Why the OS store was not used, if it wasn't.
-    pub os_store_error: Option<String>,
 }
 
 pub trait OsKeyring: Send + Sync {
@@ -690,7 +646,7 @@ impl SecretStore {
     }
 
     fn account(profile_id: &str, kind: SecretKind) -> String {
-        format!("{profile_id}:{}", kind.tag())
+        format!("{profile_id}:{}", tag(kind))
     }
 
     /// Store a secret. `remember = false` keeps it for this session only.
@@ -744,6 +700,69 @@ impl SecretStore {
             self.os.delete(&acc).map_err(StorageError::Secret)?;
         }
         Ok(())
+    }
+}
+
+// ---- Ports of the application layer
+
+/// Store errors as the application reports them: bad input or a missing
+/// profile is the caller's problem, anything else is ours.
+fn port_err(e: StorageError) -> EngineError {
+    match e {
+        StorageError::NotFound(_) | StorageError::Invalid(_) => {
+            EngineError::new(ErrorKind::InvalidInput, e.to_string())
+        }
+        _ => EngineError::new(ErrorKind::Internal, e.to_string()),
+    }
+}
+
+impl ProfileRepository for Store {
+    fn list(&self) -> EngineResult<Vec<StoredProfile>> {
+        self.list_profiles().map_err(port_err)
+    }
+    fn get(&self, id: &str) -> EngineResult<ConnectionProfile> {
+        self.get_profile(id).map_err(port_err)
+    }
+    fn save(&self, profile: &ConnectionProfile) -> EngineResult<()> {
+        self.save_profile(profile).map_err(port_err)
+    }
+    fn delete(&self, id: &str) -> EngineResult<bool> {
+        self.delete_profile(id).map_err(port_err)
+    }
+    fn duplicate(&self, id: &str) -> EngineResult<ConnectionProfile> {
+        self.duplicate_profile(id).map_err(port_err)
+    }
+    fn touch(&self, id: &str) -> EngineResult<()> {
+        self.touch_profile(id).map_err(port_err)
+    }
+    fn export(&self, ids: &[String]) -> EngineResult<String> {
+        self.export_profiles(ids).map_err(port_err)
+    }
+    /// Every import failure is about the file the user picked.
+    fn import(&self, json: &str) -> EngineResult<Vec<ConnectionProfile>> {
+        self.import_profiles(json)
+            .map_err(|e| EngineError::new(ErrorKind::InvalidInput, e.to_string()))
+    }
+}
+
+impl CatalogCache for Store {
+    fn get(&self, identity: &str) -> EngineResult<Option<String>> {
+        self.catalog_get(identity).map_err(port_err)
+    }
+    fn put(&self, identity: &str, profile_id: &str, json: &str) -> EngineResult<()> {
+        self.catalog_put(identity, profile_id, json).map_err(port_err)
+    }
+}
+
+impl SecretVault for SecretStore {
+    fn get(&self, profile_id: &str, kind: SecretKind) -> EngineResult<Option<String>> {
+        SecretStore::get(self, profile_id, kind).map_err(port_err)
+    }
+    fn set(&self, profile_id: &str, kind: SecretKind, secret: &str, remember: bool) -> SecretStatus {
+        SecretStore::set(self, profile_id, kind, secret, remember)
+    }
+    fn delete_all(&self, profile_id: &str) -> EngineResult<()> {
+        SecretStore::delete_all(self, profile_id).map_err(port_err)
     }
 }
 
