@@ -29,7 +29,8 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Desktop Redis client",
+    "shortDescription": "Desktop client for Redis, Valkey, Dragonfly, Upstash and Memcached",
+    "copyright": "Copyright (c) 2026 Mihajlo Popara. MIT License.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

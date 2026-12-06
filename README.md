@@ -2,7 +2,9 @@
 
 # KeyHarbor
 
-Desktop client for in-memory key-value stores (Tauri 2 · Rust · Tokio · Vue 3 · TypeScript). Works directly against your server — no account, cloud service or internet needed.
+Open-source desktop client for in-memory key-value stores — **not only Redis**: Valkey, Dragonfly, Upstash and Memcached too, with more to come through the same adapter ports. Built with Tauri 2 · Rust · Tokio · Vue 3 · TypeScript. Works directly against your server — no account, cloud service or telemetry.
+
+**MIT licensed.** Use it, fork it, change it, ship your own build — see [LICENSE](LICENSE). Issues and pull requests are welcome.
 
 | Store | How KeyHarbor connects | What you get |
 |---|---|---|
@@ -20,6 +22,14 @@ Desktop client for in-memory key-value stores (Tauri 2 · Rust · Tokio · Vue 3
 - **Sentinel:** set Topology to *Sentinel*, list the sentinels and the master name. KeyHarbor follows failovers automatically; the Topology tab shows master, replicas and sentinels and can start a failover.
 - **Snapshots:** ⌘⇧S (Ctrl+Shift+S) saves the whole database, a folder or the keys matching the search to a file on this computer. Compare a snapshot with any open connection, restore all or some keys (missing only, or overwrite what differs), export it (`.khsnap`, a RESP file for `redis-cli --pipe`, NDJSON) or import one. Bulk Delete / Set TTL / Remove TTL, key Delete and overwriting restores save an undo copy first; the toast after the change has **Undo**. Settings (gear, top right) holds the undo-copy limits.
 - **Console:** commands are uppercased as you type (keys and values are never changed); wildcards like `KEYS user:*` work. Each console has its own connection, so `SELECT`, `MULTI`/`EXEC` and `WATCH` only affect that tab.
+
+## Open source
+
+KeyHarbor is free software under the [MIT License](LICENSE): anyone may use, copy, modify, merge, publish, distribute, sublicense and sell copies, as long as the copyright and licence notice stay with it.
+
+- **Fork it** and make it yours: everything needed to build, test and package it runs in Docker (see *Build and test* below).
+- **Add a store:** the [Architecture](#architecture) section shows the ports an adapter implements; the contract test tells you when it behaves.
+- **Contribute back:** open an [issue](https://github.com/mihajlopopara/keyharbor/issues) or a pull request. CI runs the whole test suite against real servers on every push.
 
 ## Download
 

@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>KeyHarbor — desktop Redis client (beta)</title>
-  <meta name="description" content="KeyHarbor is a fast desktop Redis client for macOS, Windows and Linux. Works directly against Redis: no account, no cloud, no telemetry." />
+  <title>KeyHarbor — open-source client for Redis, Valkey, Dragonfly, Upstash and Memcached (beta)</title>
+  <meta name="description" content="KeyHarbor is a fast, open-source (MIT) desktop client for in-memory key-value stores: Redis, Valkey, Dragonfly, Upstash and Memcached. macOS, Windows and Linux; no account, no cloud, no telemetry." />
   <link rel="icon" type="image/png" href="logo.png" />
-  <meta property="og:title" content="KeyHarbor — desktop Redis client (beta)" />
-  <meta property="og:description" content="Key browser, console, Lua, Pub/Sub, Cluster, Sentinel, SSH tunnels and snapshots. macOS, Windows, Linux." />
+  <meta property="og:title" content="KeyHarbor — open-source client for in-memory key-value stores (beta)" />
+  <meta property="og:description" content="Open source (MIT). Redis, Valkey, Dragonfly, Upstash and Memcached: key browser, console, Lua, Pub/Sub, Cluster, Sentinel, SSH tunnels and snapshots. macOS, Windows, Linux." />
   <meta property="og:image" content="logo.png" />
   <style>
     :root {
@@ -61,7 +61,7 @@
     <header>
       <img src="logo.png" alt="KeyHarbor logo" />
       <h1>KeyHarbor<span class="beta">Beta</span></h1>
-      <p class="tagline">A fast desktop Redis client for macOS, Windows and Linux. Works directly against your Redis: no account, no cloud, no telemetry.</p>
+      <p class="tagline">A fast, open-source desktop client for in-memory key-value stores — not only Redis: Valkey, Dragonfly, Upstash and Memcached too. macOS, Windows and Linux; works directly against your server: no account, no cloud, no telemetry.</p>
       <div class="cta">
         <a class="btn primary" id="primary-dl" href="https://github.com/mihajlopopara/keyharbor/releases/latest">Download</a>
         <a class="btn" href="https://github.com/mihajlopopara/keyharbor">Source on GitHub</a>
@@ -72,12 +72,14 @@
     <section>
       <h2>What it does</h2>
       <div class="grid">
+        <div class="card"><h3>Not only Redis</h3><p>Redis (standalone, Cluster, Sentinel), Valkey and Dragonfly over RESP, Upstash over its REST API, and Memcached. Each connection shows what its store can do.</p></div>
         <div class="card"><h3>Key browser</h3><p>A tree of keys with editors for strings, hashes, lists, sets, sorted sets and streams. Live TTL countdown, bulk delete and TTL changes with a preview.</p></div>
         <div class="card"><h3>Console and Lua</h3><p>Each console has its own session, so MULTI, WATCH and SELECT behave as expected. Command help and completion, plus a library of saved Lua scripts.</p></div>
         <div class="card"><h3>Cluster and Sentinel</h3><p>Routing by hash slot, commands sent to every primary or node, automatic failover following and a topology view.</p></div>
         <div class="card"><h3>Secure connections</h3><p>TLS and mTLS, SSH tunnels with fingerprint confirmation, and passwords in the OS credential store.</p></div>
         <div class="card"><h3>Snapshots</h3><p>Save a database, a folder or a search result to a file. Compare it with any connection, restore all or some keys, and undo bulk changes.</p></div>
-        <div class="card"><h3>Safe on production</h3><p>Production connections show a red banner and confirm every write. Read-only connections block changes.</p></div>
+        <div class="card"><h3>Safe on production</h3><p>Production connections show a red banner and confirm every write. Read-only connections block changes. Edits never overwrite a value someone else just changed.</p></div>
+        <div class="card"><h3>Open source</h3><p>MIT licensed: use it, fork it, change it. Adding a new store means implementing a few ports; a shared contract test checks it. <a href="https://github.com/mihajlopopara/keyharbor">Source on GitHub</a>.</p></div>
       </div>
     </section>
 
@@ -102,7 +104,7 @@
   </div>
 
   <footer>
-    <div class="wrap">KeyHarbor · <a href="https://github.com/mihajlopopara/keyharbor">GitHub</a> · <a href="https://github.com/mihajlopopara/keyharbor/releases">Releases</a> · <a href="https://github.com/mihajlopopara/keyharbor/issues">Issues</a></div>
+    <div class="wrap">KeyHarbor · open source under the <a href="https://github.com/mihajlopopara/keyharbor/blob/main/LICENSE">MIT License</a> · <a href="https://github.com/mihajlopopara/keyharbor">GitHub</a> · <a href="https://github.com/mihajlopopara/keyharbor/releases">Releases</a> · <a href="https://github.com/mihajlopopara/keyharbor/issues">Issues</a></div>
   </footer>
 
   <script>

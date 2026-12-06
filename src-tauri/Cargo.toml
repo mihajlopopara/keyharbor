@@ -1,6 +1,6 @@
 [package]
 name = "keyharbor"
-description = "KeyHarbor desktop Redis client"
+description = "KeyHarbor: desktop client for in-memory key-value stores (Redis, Valkey, Dragonfly, Upstash, Memcached)"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
