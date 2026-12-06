@@ -31,6 +31,7 @@ const emit = defineEmits<{ changed: [KeyEntry]; removed: [string]; created: [Key
 const confirm = useConfirm()
 const toast = useToast()
 const snap = useSnapshots()
+const caps = computed(() => props.tab.session.capabilities)
 
 const PAGE = 200
 const MAX_BYTES = 1024 * 1024
@@ -242,7 +243,8 @@ const pendingDelete = ref<{ key: Arg; name: string; b64: string } | null>(null)
 function removeKey() {
   if (!keyArg.value || !props.entry) return
   const b64 = props.entry.key.b64
-  const undo = snap.undoOn()
+  // Stores without snapshots can't keep an undo copy.
+  const undo = caps.value.snapshots && snap.undoOn()
   confirm.require({
     header: 'Delete key',
     message: `Delete "${keyName.value}"?\n\nServer: ${props.tab.profile.name}  ·  db ${props.tab.db}${undo ? '\n\nAn undo copy is saved first.' : ''}`,
@@ -250,6 +252,7 @@ function removeKey() {
     rejectProps: { label: 'Cancel', severity: 'secondary', text: true, size: 'small' },
     accept: () => {
       pendingDelete.value = { key: keyArg.value!, name: keyName.value, b64 }
+      if (!caps.value.snapshots) finishDelete(null)
     },
   })
 }
@@ -393,6 +396,8 @@ const columns = computed(() => {
 
 // ---- create key
 const newType = ref<string>('string')
+/** Value types this store holds. */
+const newTypes = computed(() => KEY_TYPES.filter((t) => caps.value.data_types.includes(t)))
 const newName = ref('')
 const newTtl = ref('')
 async function createKey() {
@@ -435,7 +440,7 @@ watch(
       <span class="kh-label w-14">Key</span>
       <InputText v-model="newName" size="small" class="kh-mono flex-1" placeholder="new:key:name" autofocus />
       <span class="kh-label">Type</span>
-      <Select v-model="newType" :options="[...KEY_TYPES]" size="small" class="w-28" />
+      <Select v-model="newType" :options="newTypes" size="small" class="w-28" />
       <span class="kh-label">TTL (s)</span>
       <InputText v-model="newTtl" size="small" class="w-20" placeholder="none" />
     </div>
@@ -469,14 +474,14 @@ watch(
       <InputText v-model="ttlInput" size="small" class="w-20 tabular-nums" placeholder="∞" :disabled="readOnly" aria-label="TTL seconds" @input="ttlEdited = true" @focus="ttlFocused = true" @blur="ttlFocused = false" @keydown.enter="saveTtl" />
       <Button icon="pi pi-check" size="small" text aria-label="Apply TTL" v-tooltip.bottom="'Apply TTL (empty = no expiry)'" :disabled="readOnly" @click="saveTtl" />
       <Button icon="pi pi-refresh" size="small" text aria-label="Reload" v-tooltip.bottom="'Reload'" :loading="loading" :disabled="!!pendingDelete" @click="load()" />
-      <Button icon="pi pi-camera" size="small" text aria-label="Snapshot this key" v-tooltip.bottom="'Snapshot this key…'" :disabled="!!pendingDelete" @click="snapshotKey" />
+      <Button v-if="caps.snapshots" icon="pi pi-camera" size="small" text aria-label="Snapshot this key" v-tooltip.bottom="'Snapshot this key…'" :disabled="!!pendingDelete" @click="snapshotKey" />
       <Button icon="pi pi-trash" size="small" text severity="danger" aria-label="Delete key" v-tooltip.bottom="'Delete key'" :disabled="readOnly || !!pendingDelete" @click="removeKey" />
     </div>
     <div v-if="details" class="kh-muted flex gap-4 border-b kh-border px-2 py-0.5 text-[10.5px]">
       <span>{{ details.key_type === 'string' ? 'size' : 'length' }}: {{ details.len?.toLocaleString() ?? '—' }}</span>
       <span :class="{ 'text-amber-600': ttlLabel === 'expired' }">TTL: {{ ttlLabel }}</span>
       <span>encoding: {{ details.encoding ?? '—' }}</span>
-      <span>memory: {{ formatBytes(details.memory_bytes) }}</span>
+      <span v-if="caps.memory_usage">memory: {{ formatBytes(details.memory_bytes) }}</span>
       <span class="ml-auto">{{ details.duration_ms.toFixed(1) }} ms</span>
     </div>
 

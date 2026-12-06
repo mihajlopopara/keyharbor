@@ -16,6 +16,8 @@ pub enum StoreKind {
     /// Upstash (and compatible servers) over its REST API: the endpoint is
     /// the REST host (TLS = https), the password is the REST token.
     UpstashRest,
+    /// Memcached (text/meta protocol): string values with expiry only.
+    Memcached,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

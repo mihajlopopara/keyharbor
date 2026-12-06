@@ -102,15 +102,35 @@ const addressMapText = computed({
 })
 /** Upstash's REST API: a host (https by default) and a token; no topology, SSH or databases. */
 const isUpstash = computed(() => p.value.kind === 'upstash_rest')
+/** Memcached: one server, no auth, TLS, databases or topology. */
+const isMemcached = computed(() => p.value.kind === 'memcached')
+/** Kinds that only use host and port (plus a token for Upstash). */
+const isSimple = computed(() => isUpstash.value || isMemcached.value)
 const KINDS = [
   { l: 'Redis-compatible', v: 'resp' },
   { l: 'Upstash REST', v: 'upstash_rest' },
+  { l: 'Memcached', v: 'memcached' },
 ]
 // Only a change made in this form adjusts the fields; loading another profile doesn't.
 watch(
   () => [p.value, p.value.kind] as const,
   ([obj, k], [oldObj, old]) => {
     if (obj !== oldObj || k === old) return
+    const port = (n: number) => {
+      if (p.value.endpoint.kind !== 'tcp') p.value.endpoint = { kind: 'tcp', host: '127.0.0.1', port: n }
+      else if ([6379, 443, 11211].includes(p.value.endpoint.port)) p.value.endpoint.port = n
+    }
+    if (k !== 'resp') {
+      p.value.topology = 'standalone'
+      p.value.ssh.enabled = false
+      p.value.db = 0
+      p.value.username = null
+    }
+    if (k === 'memcached') {
+      port(11211)
+      p.value.tls.enabled = false
+      return
+    }
     if (k === 'upstash_rest') {
       p.value.topology = 'standalone'
       p.value.ssh.enabled = false
@@ -120,9 +140,9 @@ watch(
       else if (p.value.endpoint.port === 6379) p.value.endpoint.port = 443
       p.value.tls.enabled = true
       showTls.value = true
-    } else if (p.value.endpoint.kind === 'tcp' && p.value.endpoint.port === 443) {
-      p.value.endpoint.port = 6379
-      p.value.tls.enabled = false
+    } else {
+      port(6379)
+      if (old === 'upstash_rest') p.value.tls.enabled = false
     }
   },
 )
@@ -246,7 +266,7 @@ async function duplicate() {
       {{ isNew ? 'Enter connection details, or choose a connection on the left' : p.name }}
     </div>
     <div class="flex justify-center">
-      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && (p.topology !== 'standalone' || isUpstash)" :allow-empty="false" size="small" />
+      <SelectButton v-model="mode" :options="['TCP/IP', 'Socket', 'SSH']" :option-disabled="(o: string) => o !== 'TCP/IP' && (p.topology !== 'standalone' || isSimple)" :allow-empty="false" size="small" />
     </div>
 
     <div class="kh-panel grid grid-cols-[120px_1fr] items-center gap-x-3 gap-y-1.5 rounded-lg border kh-border p-4">
@@ -292,9 +312,10 @@ async function duplicate() {
       <div class="flex items-center gap-2">
         <SelectButton v-model="p.kind" :options="KINDS" option-label="l" option-value="v" :allow-empty="false" size="small" aria-label="Kind of store" />
         <span v-if="isUpstash" class="kh-muted text-[11px]">REST API: host and token from the Upstash console</span>
+        <span v-else-if="isMemcached" class="kh-muted text-[11px]">string values with expiry; keys listed by the LRU crawler</span>
       </div>
 
-      <template v-if="!isUpstash">
+      <template v-if="!isSimple">
         <span class="kh-label">Topology</span>
         <div class="flex items-center gap-2">
           <SelectButton v-model="p.topology" :options="[{ l: 'Standalone', v: 'standalone' }, { l: 'Cluster', v: 'cluster' }, { l: 'Sentinel', v: 'sentinel' }]" option-label="l" option-value="v" :allow-empty="false" size="small" />
@@ -316,7 +337,7 @@ async function duplicate() {
       </template>
 
       <template v-if="p.endpoint.kind === 'tcp' && p.topology !== 'sentinel'">
-        <span class="kh-label">{{ isUpstash ? 'REST host' : p.topology === 'cluster' ? 'Seed host' : 'Redis host' }}</span>
+        <span class="kh-label">{{ isUpstash ? 'REST host' : isMemcached ? 'Host' : p.topology === 'cluster' ? 'Seed host' : 'Redis host' }}</span>
         <InputText v-model="p.endpoint.host" size="small" class="kh-mono" />
         <span class="kh-label">Port</span>
         <InputNumber v-model="p.endpoint.port" size="small" :min="1" :max="65535" :use-grouping="false" class="w-28" />
@@ -326,17 +347,19 @@ async function duplicate() {
         <InputText v-model="p.endpoint.path" size="small" class="kh-mono" />
       </template>
 
-      <template v-if="!isUpstash">
+      <template v-if="!isSimple">
         <span class="kh-label">Username</span>
         <InputText :model-value="p.username ?? ''" size="small" placeholder="default (empty = legacy AUTH)" autocomplete="off" @update:model-value="p.username = $event ?? null" />
       </template>
-      <span class="kh-label">{{ isUpstash ? 'REST token' : 'Password' }}</span>
-      <InputText v-model="password" type="password" size="small" autocomplete="new-password" :placeholder="p.has_password ? 'stored — leave empty to keep' : 'none'" :disabled="clearPassword" />
-      <span />
-      <div class="flex gap-4">
-        <label class="flex items-center gap-1.5"><Checkbox v-model="remember" binary size="small" /> Remember in keychain</label>
-        <label v-if="initial?.has_password" class="flex items-center gap-1.5"><Checkbox v-model="clearPassword" binary size="small" /> Remove stored password</label>
-      </div>
+      <template v-if="!isMemcached">
+        <span class="kh-label">{{ isUpstash ? 'REST token' : 'Password' }}</span>
+        <InputText v-model="password" type="password" size="small" autocomplete="new-password" :placeholder="p.has_password ? 'stored — leave empty to keep' : 'none'" :disabled="clearPassword" />
+        <span />
+        <div class="flex gap-4">
+          <label class="flex items-center gap-1.5"><Checkbox v-model="remember" binary size="small" /> Remember in keychain</label>
+          <label v-if="initial?.has_password" class="flex items-center gap-1.5"><Checkbox v-model="clearPassword" binary size="small" /> Remove stored password</label>
+        </div>
+      </template>
             <template v-if="p.topology === 'cluster'">
         <span class="kh-label self-start pt-1">More seeds</span>
         <Textarea v-model="seedsText" rows="2" class="kh-mono text-[11.5px]" placeholder="redis-2:6379 (optional, one per line)" />
@@ -350,7 +373,7 @@ async function duplicate() {
         <span class="kh-label">Database</span>
         <span class="kh-muted">0 — Redis Cluster has a single database</span>
       </template>
-      <template v-else-if="!isUpstash">
+      <template v-else-if="!isSimple">
         <span class="kh-label">Database</span>
         <InputNumber v-model="p.db" size="small" :min="0" :use-grouping="false" class="w-28" />
       </template>
@@ -378,10 +401,10 @@ async function duplicate() {
       </template>
 
       <div class="col-span-2 mt-1 flex gap-4 border-t kh-border pt-2">
-        <button type="button" class="kh-muted flex items-center gap-1" @click="showTls = !showTls"><i class="pi text-[9px]" :class="showTls ? 'pi-chevron-down' : 'pi-chevron-right'" /> TLS</button>
+        <button v-if="!isMemcached" type="button" class="kh-muted flex items-center gap-1" @click="showTls = !showTls"><i class="pi text-[9px]" :class="showTls ? 'pi-chevron-down' : 'pi-chevron-right'" /> TLS</button>
         <button type="button" class="kh-muted flex items-center gap-1" @click="showAdvanced = !showAdvanced"><i class="pi text-[9px]" :class="showAdvanced ? 'pi-chevron-down' : 'pi-chevron-right'" /> Advanced</button>
       </div>
-      <template v-if="showTls">
+      <template v-if="showTls && !isMemcached">
         <span class="kh-label">Use TLS</span>
         <ToggleSwitch v-model="p.tls.enabled" />
         <template v-if="p.tls.enabled">
@@ -398,7 +421,7 @@ async function duplicate() {
         </template>
       </template>
       <template v-if="showAdvanced">
-        <template v-if="!isUpstash">
+        <template v-if="!isSimple">
           <span class="kh-label">Protocol</span>
           <SelectButton v-model="p.resp" :options="['resp3', 'resp2']" :allow-empty="false" size="small" />
         </template>

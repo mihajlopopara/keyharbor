@@ -31,6 +31,7 @@ use kh_domain::snapshot::{
 use kh_domain::topology::{NodeTarget, TopologyInfo};
 use kh_domain::value::Arg;
 use kh_domain::{EngineError, ErrorKind};
+use kh_memcached::MemcachedDriver;
 use kh_resp::driver::RespDriver;
 use kh_resp::Engine;
 use kh_storage::{SavedScript, SecretStatus, SecretStore, Store, StoredProfile, SystemKeyring};
@@ -1015,6 +1016,7 @@ pub fn run() {
             let mut application = App::new(activity.clone(), library.clone());
             application.register(Arc::new(RespDriver::new(engine.clone())));
             application.register(Arc::new(UpstashDriver::new(activity.clone())));
+            application.register(Arc::new(MemcachedDriver::new(activity.clone())));
             let snap_dir = dir.join("snapshots");
             if let Err(e) = snap::ensure_private_dir(&snap_dir) {
                 tracing::warn!("snapshot folder: {}", e.message);

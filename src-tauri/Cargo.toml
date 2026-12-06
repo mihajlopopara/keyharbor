@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 kh-app = { path = "../crates/app" }
 kh-domain = { path = "../crates/domain" }
+kh-memcached = { path = "../crates/memcached" }
 kh-resp = { path = "../crates/resp" }
 kh-storage = { path = "../crates/storage" }
 kh-upstash = { path = "../crates/upstash" }

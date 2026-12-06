@@ -66,7 +66,7 @@ function onKey(e: KeyboardEvent) {
     if (e.key.toLowerCase() === 'd' && !singleDb.value) {
       e.preventDefault()
       dbSelect.value?.show(true)
-    } else if (e.key.toLowerCase() === 's' && !document.querySelector('.p-dialog-mask')) {
+    } else if (e.key.toLowerCase() === 's' && caps.value.snapshots && !document.querySelector('.p-dialog-mask')) {
       e.preventDefault()
       const cur = props.tab.view === 'keys' ? list.value?.currentScope() : null
       snap.openCapture({ tabId: props.tab.tabId, ...(cur ?? { scope: { kind: 'db' } }) })

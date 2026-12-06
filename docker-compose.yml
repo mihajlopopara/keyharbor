@@ -22,6 +22,7 @@ services:
       KH_TEST_DRAGONFLY_URL: redis://dragonfly:6379
       KH_TEST_UPSTASH_URL: http://upstash:80
       KH_TEST_UPSTASH_TOKEN: kh-test-token
+      KH_TEST_MEMCACHED_URL: memcached:11211
       KH_TEST_REDIS_ACL_URL: redis://kh:kh-secret@redis-acl:6379
       KH_TEST_REDIS6_URL: redis://redis6:6379
       KH_TEST_TLS_HOST: redis-tls
@@ -65,6 +66,11 @@ services:
       SRH_CONNECTION_STRING: redis://redis-standalone:6379/12
     depends_on: [redis-standalone]
     ports: ["127.0.0.1:16397:80"]
+
+  memcached:
+    <<: *redis
+    image: memcached:1.6-alpine
+    ports: ["127.0.0.1:16398:11211"]
 
   redis-acl:
     <<: *redis

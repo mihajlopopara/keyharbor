@@ -1,6 +1,6 @@
-//! Contract tests: one scenario, run through the App and the RESP driver
+//! Contract tests: one scenario, run through the App and each store's driver
 //! against every RESP store in the fixtures (Redis, Valkey, Dragonfly, and
-//! Upstash's REST API through its own driver). A
+//! Upstash's REST API and Memcached through their own drivers). A
 //! store that can't do something must say so in its capabilities instead of
 //! failing here.
 //! Run with: scripts/dev.sh cargo test -p kh-resp --test contract
@@ -12,6 +12,7 @@ use base64::Engine as _;
 use kh_app::activity::ActivityLog;
 use kh_app::snapshot_files::SnapshotLibrary;
 use kh_app::App;
+use kh_memcached::MemcachedDriver;
 use kh_resp::command::{CommandOutcome, Element, ElementRef, KeyCommand};
 use kh_resp::driver::RespDriver;
 use kh_resp::keyspace::{LoadRequest, ScanRequest};
@@ -29,6 +30,7 @@ const STORES: &[(&str, &str)] = &[
     ("valkey", "KH_TEST_VALKEY_URL"),
     ("dragonfly", "KH_TEST_DRAGONFLY_URL"),
     ("upstash", "KH_TEST_UPSTASH_URL"),
+    ("memcached", "KH_TEST_MEMCACHED_URL"),
 ];
 
 fn rid() -> String {
@@ -62,8 +64,14 @@ async fn open(store: &str, url: &str) -> (App, String) {
     let engine = Arc::new(Engine::with_shared(log.clone(), library.clone()));
     let mut app = App::new(log.clone(), library);
     app.register(Arc::new(RespDriver::new(engine)));
-    app.register(Arc::new(UpstashDriver::new(log)));
-    let (p, pw) = if store == "upstash" {
+    app.register(Arc::new(UpstashDriver::new(log.clone())));
+    app.register(Arc::new(MemcachedDriver::new(log)));
+    let (p, pw) = if store == "memcached" {
+        let (host, port) = url.split_once(':').unwrap();
+        let mut p = ConnectionProfile::new_tcp("contract", host, port.parse().unwrap());
+        p.kind = StoreKind::Memcached;
+        (p, None)
+    } else if store == "upstash" {
         // http://host:port of the REST API; the token is the password.
         let hp = url.trim_start_matches("http://");
         let (host, port) = hp.split_once(':').unwrap();

@@ -2521,6 +2521,7 @@ version = "0.4.1"
 dependencies = [
  "kh-app",
  "kh-domain",
+ "kh-memcached",
  "kh-resp",
  "kh-storage",
  "kh-upstash",
@@ -2591,6 +2592,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kh-memcached"
+version = "0.4.1"
+dependencies = [
+ "async-trait",
+ "kh-app",
+ "kh-domain",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "kh-resp"
 version = "0.4.1"
 dependencies = [
@@ -2601,6 +2614,7 @@ dependencies = [
  "hex",
  "kh-app",
  "kh-domain",
+ "kh-memcached",
  "kh-transport",
  "kh-upstash",
  "redis",

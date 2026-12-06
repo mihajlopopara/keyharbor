@@ -1,0 +1,17 @@
+[package]
+name = "kh-memcached"
+description = "KeyHarbor adapter for Memcached over its meta protocol: string values with expiry, key listing through the LRU crawler."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+kh-app = { path = "../app" }
+kh-domain = { path = "../domain" }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync", "net", "io-util"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
