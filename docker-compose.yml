@@ -18,6 +18,8 @@ services:
     environment:
       npm_config_store_dir: /cache/pnpm-store
       KH_TEST_REDIS_URL: redis://redis-standalone:6379
+      KH_TEST_VALKEY_URL: redis://valkey:6379
+      KH_TEST_DRAGONFLY_URL: redis://dragonfly:6379
       KH_TEST_REDIS_ACL_URL: redis://kh:kh-secret@redis-acl:6379
       KH_TEST_REDIS6_URL: redis://redis6:6379
       KH_TEST_TLS_HOST: redis-tls
@@ -36,6 +38,20 @@ services:
     image: redis:8.2-alpine
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports: ["127.0.0.1:16379:6379"]
+
+  # Other RESP stores: the same contract tests run against them.
+  valkey:
+    <<: *redis
+    image: valkey/valkey:8.1-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:16395:6379"]
+
+  dragonfly:
+    <<: *redis
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0
+    command: ["dragonfly", "--logtostderr", "--proactor_threads=2", "--maxmemory=512mb", "--dbfilename="]
+    ulimits: { memlock: -1 }
+    ports: ["127.0.0.1:16396:6379"]
 
   redis-acl:
     <<: *redis

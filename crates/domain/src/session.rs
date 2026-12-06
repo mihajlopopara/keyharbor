@@ -32,6 +32,11 @@ pub struct ServerSummary {
     pub modules: Vec<String>,
     /// Introspection steps that were refused (e.g. INFO forbidden by ACL).
     pub warnings: Vec<String>,
+    /// Whether single hash fields can expire, when the server could be asked
+    /// (adapter-side only; the UI reads `Capabilities::field_ttl`).
+    #[serde(skip)]
+    #[ts(skip)]
+    pub field_ttl: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]

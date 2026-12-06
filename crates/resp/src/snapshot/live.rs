@@ -132,6 +132,9 @@ pub(crate) struct Target {
     pub modules: Vec<String>,
     pub pexpiretime: bool,
     pub field_ttls: bool,
+    /// XSETID takes ENTRIESADDED / MAXDELETEDID (Redis 7.0+; Dragonfly, which
+    /// reports a 7.x Redis level, doesn't).
+    pub xsetid_meta: bool,
     /// The command catalog says RESTORE is forbidden for this user.
     pub restore_forbidden: bool,
     /// The command catalog says EVAL is forbidden: the restore's final step
@@ -199,7 +202,13 @@ impl Engine {
             version,
             modules: server.modules.clone(),
             pexpiretime: version.is_some_and(|v| v >= (7, 0)),
-            field_ttls: version.is_some_and(|v| v >= (7, 4)),
+            // Asked at connect where possible: Valkey and Dragonfly don't
+            // follow Redis versions here.
+            field_ttls: server.field_ttl.unwrap_or(version.is_some_and(|v| v >= (7, 4))),
+            xsetid_meta: !server
+                .server_name
+                .as_deref()
+                .is_some_and(|n| n.starts_with("dragonfly")),
             restore_forbidden: false,
             eval_forbidden: false,
             clock_base: now_ms(),

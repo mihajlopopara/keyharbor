@@ -402,7 +402,7 @@ impl Engine {
         let now = t.now();
         let overwrite = req.conflict == ConflictPolicy::OverwriteDifferent;
         let drop_fttl = !t.field_ttls && req.field_ttl_fallback == FieldTtlFallback::DropFieldTtls;
-        let stream_70 = t.version.map_or(t.pexpiretime, |v| v >= (7, 0));
+        let stream_70 = t.xsetid_meta && t.version.map_or(t.pexpiretime, |v| v >= (7, 0));
         let mut warnings: Vec<RestoreWarning> = vec![];
         if t.cluster {
             warnings.push(RestoreWarning::ClusterTarget);
@@ -1685,7 +1685,7 @@ impl<'a> Batch<'a, '_> {
         }
         if ty == "stream" {
             let m = rec.stream_meta.clone().unwrap_or_default();
-            let stream_70 = self.t.version.map_or(self.t.pexpiretime, |v| v >= (7, 0));
+            let stream_70 = self.t.xsetid_meta && self.t.version.map_or(self.t.pexpiretime, |v| v >= (7, 0));
             self.jobs[ji].pending_groups = m.groups.iter().filter(|g| g.pending > 0).count() as u64;
             self.jobs[ji].dropped_meta = !stream_70 && stream_meta_needs_70(&m);
             for c in stream_tail(&s, &m, stream_70, had_entries) {

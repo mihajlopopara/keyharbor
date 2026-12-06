@@ -35,8 +35,9 @@ pub use kh_domain::session::{ConnState, ServerSummary, SessionInfo};
 pub(crate) type AddressedConn = (MultiplexedConnection, Option<(String, u16)>);
 
 /// A write refused before sending (`NotConnected`: reported as not attempted).
-/// What a RESP session offers: everything, except hash field expiry before
-/// Redis 7.4 and numbered databases on a Cluster or a one-database server.
+/// What a RESP session offers: everything, except hash field expiry where the
+/// server lacks it (asked at connect; else Redis 7.4+) and numbered databases
+/// on a Cluster or a one-database server.
 pub(crate) fn capabilities(profile: &ConnectionProfile, server: &ServerSummary) -> Capabilities {
     let version = server.version.as_deref().and_then(|v| {
         let mut it = v.split('.').map(|p| p.parse::<u32>().ok());
@@ -47,7 +48,7 @@ pub(crate) fn capabilities(profile: &ConnectionProfile, server: &ServerSummary) 
             .map(String::from)
             .to_vec(),
         key_ttl: true,
-        field_ttl: version.is_some_and(|v| v >= (7, 4)),
+        field_ttl: server.field_ttl.unwrap_or(version.is_some_and(|v| v >= (7, 4))),
         databases: profile.topology != Topology::Cluster && server.databases.unwrap_or(16) > 1,
         scan_pattern: true,
         scan_complete: true,
@@ -1148,6 +1149,11 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
             if let Some(vv) = info_field(&text, "valkey_version") {
                 s.version = Some(vv.to_owned());
             }
+            // Dragonfly keeps `redis_version` at the Redis level it follows,
+            // which is what feature checks need; its own version goes in the name.
+            if let Some(dv) = info_field(&text, "dragonfly_version") {
+                s.server_name = Some(format!("dragonfly {dv}"));
+            }
             s.mode = info_field(&text, "redis_mode")
                 .or(info_field(&text, "server_mode"))
                 .map(str::to_owned);
@@ -1196,6 +1202,20 @@ async fn introspect(con: &mut MultiplexedConnection, resp3: bool) -> ServerSumma
             crate::error::from_redis(&e, false).message
         )),
     }
+    // Field expiry is not tied to one version across RESP stores (Valkey and
+    // Dragonfly differ from Redis), so ask whether the command exists.
+    s.field_ttl = match redis::cmd("COMMAND")
+        .arg("INFO")
+        .arg("HPEXPIRE")
+        .query_async::<redis::Value>(con)
+        .await
+    {
+        Ok(redis::Value::Array(xs)) => Some(matches!(
+            xs.first(),
+            Some(redis::Value::Array(_) | redis::Value::Map(_))
+        )),
+        _ => None,
+    };
     s
 }
 
