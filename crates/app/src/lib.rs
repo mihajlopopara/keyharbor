@@ -7,6 +7,7 @@ pub mod ops;
 pub mod persistence;
 pub mod ports;
 pub mod profiles;
+pub mod snapshot_catalog;
 pub mod snapshot_files;
 
 pub use app::App;

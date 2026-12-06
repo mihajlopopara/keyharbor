@@ -10,7 +10,7 @@ use std::sync::Mutex;
 pub use kh_domain::profile::{ProfileExport, StoredProfile, EXPORT_FORMAT};
 pub use kh_domain::secrets::{SecretBackend, SecretKind, SecretStatus};
 
-use kh_app::persistence::{CatalogCache, ProfileRepository, SecretVault};
+use kh_app::persistence::{CatalogCache, ProfileRepository, SecretVault, SnapshotIndex};
 use kh_domain::error::{EngineError, EngineResult, ErrorKind};
 use kh_domain::profile::ConnectionProfile;
 use kh_domain::snapshot::{AutoSnapshotSettings, SnapshotKind, SnapshotSummary, SnapshotUsage};
@@ -751,6 +751,60 @@ impl CatalogCache for Store {
     }
     fn put(&self, identity: &str, profile_id: &str, json: &str) -> EngineResult<()> {
         self.catalog_put(identity, profile_id, json).map_err(port_err)
+    }
+}
+
+impl SnapshotIndex for Store {
+    fn put(&self, entry: &SnapshotSummary) -> EngineResult<()> {
+        self.snapshot_put(entry).map_err(port_err)
+    }
+    fn get(&self, id: &str) -> EngineResult<Option<SnapshotSummary>> {
+        self.snapshot_get(id).map_err(port_err)
+    }
+    fn by_hash(&self, file_hash: &str) -> EngineResult<Option<SnapshotSummary>> {
+        self.snapshot_by_hash(file_hash).map_err(port_err)
+    }
+    fn list(&self, profile_id: Option<&str>, kind: Option<SnapshotKind>) -> EngineResult<Vec<SnapshotSummary>> {
+        self.snapshot_list(profile_id, kind).map_err(port_err)
+    }
+    fn set_name(&self, id: &str, name: String) -> EngineResult<SnapshotSummary> {
+        self.snapshot_update(id, |x| {
+            x.name = name;
+            Ok(())
+        })
+        .map_err(port_err)
+    }
+    fn set_note(&self, id: &str, note: Option<String>) -> EngineResult<SnapshotSummary> {
+        self.snapshot_update(id, |x| {
+            x.note = note;
+            Ok(())
+        })
+        .map_err(port_err)
+    }
+    fn delete(&self, id: &str) -> EngineResult<bool> {
+        self.snapshot_delete(id).map_err(port_err)
+    }
+    fn replace_all(&self, entries: &[SnapshotSummary]) -> EngineResult<()> {
+        self.snapshot_replace_all(entries).map_err(port_err)
+    }
+    fn usage(&self) -> EngineResult<SnapshotUsage> {
+        self.snapshot_usage().map_err(port_err)
+    }
+    fn enforce_retention(
+        &self,
+        dir: &Path,
+        keep_count: u32,
+        keep_bytes: f64,
+        keep_id: Option<&str>,
+    ) -> EngineResult<Vec<SnapshotSummary>> {
+        self.snapshot_enforce_retention(dir, keep_count, keep_bytes, keep_id)
+            .map_err(port_err)
+    }
+    fn settings(&self) -> EngineResult<AutoSnapshotSettings> {
+        self.snapshot_settings().map_err(port_err)
+    }
+    fn set_settings(&self, settings: &AutoSnapshotSettings) -> EngineResult<()> {
+        self.set_snapshot_settings(settings).map_err(port_err)
     }
 }
 
