@@ -1,0 +1,41 @@
+name: Release notes
+
+# Keeps the notes of every published GitHub Release equal to its section in
+# CHANGELOG.md (scripts/release-notes.sh), so fixing the changelog fixes the
+# releases too. Releases without a CHANGELOG section are left alone.
+
+on:
+  push:
+    branches: [main]
+    paths: ["CHANGELOG.md", ".github/release-downloads.md", "scripts/release-notes.sh", ".github/workflows/release-notes.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-notes
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Update release notes from CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName -q '.[].tagName' | while read -r tag; do
+            v="${tag#v}"
+            if ! scripts/release-notes.sh "$v" > notes.md 2>/dev/null; then
+              echo "::notice::$tag has no CHANGELOG.md section; left as it is"
+              continue
+            fi
+            if [ "$(gh release view "$tag" --json body -q .body)" = "$(cat notes.md)" ]; then
+              echo "$tag is up to date"
+            else
+              gh release edit "$tag" --notes-file notes.md
+              echo "updated $tag"
+            fi
+          done
