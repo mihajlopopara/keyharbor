@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest an improvement or a new feature.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task or problem, not the solution. "I want to find every key without a TTL in a large database" is more useful than "add a filter".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could KeyHarbor help?
+      description: What you imagine, if you have an idea. How do you do it today?
+  - type: dropdown
+    id: store
+    attributes:
+      label: Which stores does this concern?
+      multiple: true
+      options: [Redis, Valkey, Dragonfly, Upstash, Memcached, A store KeyHarbor does not support yet]

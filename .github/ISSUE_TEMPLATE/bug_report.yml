@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in KeyHarbor does not work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this. Please leave out passwords, tokens, host names and key values you would not want public.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Connect to …
+        2. Open the Keys tab and …
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: KeyHarbor version
+      description: Shown at the bottom right of the window.
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options: [macOS (Apple Silicon), macOS (Intel), Windows, Linux (deb), Linux (rpm), Linux (AppImage)]
+    validations:
+      required: true
+  - type: dropdown
+    id: store
+    attributes:
+      label: Store
+      options: [Redis, Valkey, Dragonfly, Upstash, Memcached, Other RESP-compatible store]
+    validations:
+      required: true
+  - type: input
+    id: store-version
+    attributes:
+      label: Store version and topology
+      description: For example "Redis 7.4, Cluster with 3 primaries" or "Memcached 1.6.38".
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection
+      multiple: true
+      options: [Plain TCP, TLS, mTLS, SSH tunnel, Unix socket, HTTPS (Upstash)]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or activity log
+      description: The error shown in the app, or the relevant lines of the Log tab (secrets are already redacted there).
+      render: text
