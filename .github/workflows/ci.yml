@@ -25,6 +25,21 @@ jobs:
         run: |
           docker compose build dev redis-ssh
           docker compose run --rm -T dev scripts/gen-test-certs.sh
+      # Compose would pull the same image for some twenty services at once, and
+      # Docker Hub then times out or answers 500 now and then. Each image is
+      # pulled once here, one after another, and retried.
+      - name: Pull fixture images
+        run: |
+          # keyharbor-* images are built in the step above, not pulled.
+          for image in $(awk '$1 == "image:" && $2 !~ /^keyharbor-/ { print $2 }' docker-compose.yml | sort -u); do
+            for attempt in 1 2 3 4 5; do
+              docker pull --quiet "$image" && continue 2
+              echo "pull of $image failed (attempt $attempt); retrying in $((attempt * 15))s"
+              sleep $((attempt * 15))
+            done
+            echo "::error::could not pull $image"
+            exit 1
+          done
       # Runs inside the dev container so Cluster/Sentinel hostnames resolve on
       # the fixtures' network, exactly like local development.
       - name: Format, lint, test (KH_REQUIRE_INTEGRATION=1 — nothing may be skipped)
