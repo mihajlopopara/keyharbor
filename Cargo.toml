@@ -4,7 +4,7 @@ members = ["crates/app", "crates/domain", "crates/transport", "crates/resp", "cr
 
 [workspace.package]
 edition = "2021"
-version = "0.5.0"
+version = "0.6.0"
 license = "MIT"
 repository = "https://github.com/mihajlopopara/keyharbor"
 rust-version = "1.95"

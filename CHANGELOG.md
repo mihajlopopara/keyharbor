@@ -5,6 +5,8 @@ The section for a version becomes the notes of its GitHub Release (`scripts/rele
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Monitor
 - New **Monitor** view for Redis-compatible servers (⌘9 / Ctrl+9): commands per second, memory, clients, hit rate, network, CPU, keys, expired and evicted keys, each with its recent history. On a cluster the numbers are the sum of all primaries.
 - **Slow log**, connected **clients**, and **Commands**: which commands take the server's time, with calls, average time and failures.
@@ -148,7 +150,8 @@ The first build of KeyHarbor: the foundation of a desktop client for Redis.
 - Tauri 2 shell with per-command permissions, a strict content security policy and window ownership checks.
 - Installers for macOS (Apple Silicon and Intel), Windows and Linux.
 
-[Unreleased]: https://github.com/mihajlopopara/keyharbor/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/mihajlopopara/keyharbor/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mihajlopopara/keyharbor/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/mihajlopopara/keyharbor/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/mihajlopopara/keyharbor/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/mihajlopopara/keyharbor/compare/v0.3.1...v0.4.0
