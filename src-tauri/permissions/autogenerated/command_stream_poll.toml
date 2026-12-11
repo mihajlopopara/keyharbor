@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-command-stream-poll"
+description = "Enables the command_stream_poll command without any pre-configured scope."
+commands.allow = ["command_stream_poll"]
+
+[[permission]]
+identifier = "deny-command-stream-poll"
+description = "Denies the command_stream_poll command without any pre-configured scope."
+commands.deny = ["command_stream_poll"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-command-stream-open"
+description = "Enables the command_stream_open command without any pre-configured scope."
+commands.allow = ["command_stream_open"]
+
+[[permission]]
+identifier = "deny-command-stream-open"
+description = "Denies the command_stream_open command without any pre-configured scope."
+commands.deny = ["command_stream_open"]

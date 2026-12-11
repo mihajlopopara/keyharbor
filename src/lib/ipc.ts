@@ -21,6 +21,11 @@ import type { CommandCatalog } from './bindings/CommandCatalog'
 import type { ConsoleInfo } from './bindings/ConsoleInfo'
 import type { ConsoleRun } from './bindings/ConsoleRun'
 import type { PubSubPoll } from './bindings/PubSubPoll'
+import type { ClientRow } from './bindings/ClientRow'
+import type { CommandStat } from './bindings/CommandStat'
+import type { CommandStreamPoll } from './bindings/CommandStreamPoll'
+import type { ServerStats } from './bindings/ServerStats'
+import type { SlowCommand } from './bindings/SlowCommand'
 import type { SavedScript } from './bindings/SavedScript'
 import type { Arg } from './bindings/Arg'
 import type { KeyDetails } from './bindings/KeyDetails'
@@ -120,6 +125,13 @@ export const ipc = {
     call<void>('pubsub_subscribe', { pubsubId, channels, patterns, subscribe }),
   pubsubPoll: (pubsubId: string, afterSeq: number) => call<PubSubPoll>('pubsub_poll', { pubsubId, afterSeq }),
   pubsubClose: (pubsubId: string) => call<boolean>('pubsub_close', { pubsubId }),
+  monitorStats: (connectionId: string) => call<ServerStats>('monitor_stats', { connectionId }),
+  monitorSlowLog: (connectionId: string, max: number) => call<SlowCommand[]>('monitor_slow_log', { connectionId, max }),
+  monitorClients: (connectionId: string) => call<ClientRow[]>('monitor_clients', { connectionId }),
+  monitorCommandStats: (connectionId: string) => call<CommandStat[]>('monitor_command_stats', { connectionId }),
+  commandStreamOpen: (connectionId: string) => call<string>('command_stream_open', { connectionId }),
+  commandStreamPoll: (streamId: string, afterSeq: number) => call<CommandStreamPoll>('command_stream_poll', { streamId, afterSeq }),
+  commandStreamClose: (streamId: string) => call<boolean>('command_stream_close', { streamId }),
   bulkPlan: (req: BulkPlanRequest) => call<BulkPlan>('bulk_plan', { req }),
   bulkRun: (req: BulkRunRequest) => call<BulkReport>('bulk_run', { req }),
   bulkProgress: (requestId: string) => call<BulkProgress | null>('bulk_progress', { requestId }),

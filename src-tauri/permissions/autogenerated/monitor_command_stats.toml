@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-monitor-command-stats"
+description = "Enables the monitor_command_stats command without any pre-configured scope."
+commands.allow = ["monitor_command_stats"]
+
+[[permission]]
+identifier = "deny-monitor-command-stats"
+description = "Denies the monitor_command_stats command without any pre-configured scope."
+commands.deny = ["monitor_command_stats"]

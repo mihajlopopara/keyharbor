@@ -17,6 +17,7 @@ use kh_domain::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkR
 use kh_domain::catalog::CommandCatalog;
 use kh_domain::command::{KeyApplyRequest, KeyCommandResult};
 use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
+use kh_domain::monitor::{ClientRow, CommandStat, CommandStreamPoll, ServerStats, SlowCommand};
 use kh_domain::profile::ConnectionProfile;
 use kh_domain::pubsub::PubSubPoll;
 use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
@@ -474,6 +475,77 @@ fn console_close(window: WebviewWindow, state: State<'_, AppState>, console_id: 
     state.check_owner(&window, &console_id)?;
     state.owners.lock().unwrap().remove(&console_id);
     Ok(state.app.console_close(&console_id))
+}
+
+#[tauri::command]
+async fn monitor_stats(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<ServerStats> {
+    state.check_owner(&window, &connection_id)?;
+    state.app.monitor_stats(&connection_id).await
+}
+
+#[tauri::command]
+async fn monitor_slow_log(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+    max: u32,
+) -> CmdResult<Vec<SlowCommand>> {
+    state.check_owner(&window, &connection_id)?;
+    state.app.monitor_slow_log(&connection_id, max).await
+}
+
+#[tauri::command]
+async fn monitor_clients(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<Vec<ClientRow>> {
+    state.check_owner(&window, &connection_id)?;
+    state.app.monitor_clients(&connection_id).await
+}
+
+#[tauri::command]
+async fn monitor_command_stats(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<Vec<CommandStat>> {
+    state.check_owner(&window, &connection_id)?;
+    state.app.monitor_command_stats(&connection_id).await
+}
+
+#[tauri::command]
+async fn command_stream_open(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<String> {
+    state.check_owner(&window, &connection_id)?;
+    let id = state.app.command_stream_open(&connection_id).await?;
+    own(&state, &window, &id);
+    Ok(id)
+}
+
+#[tauri::command]
+fn command_stream_poll(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    stream_id: String,
+    after_seq: f64,
+) -> CmdResult<CommandStreamPoll> {
+    state.check_owner(&window, &stream_id)?;
+    state.app.command_stream_poll(&stream_id, after_seq, 2000)
+}
+
+#[tauri::command]
+fn command_stream_close(window: WebviewWindow, state: State<'_, AppState>, stream_id: String) -> CmdResult<bool> {
+    state.check_owner(&window, &stream_id)?;
+    state.owners.lock().unwrap().remove(&stream_id);
+    Ok(state.app.command_stream_close(&stream_id))
 }
 
 #[tauri::command]
@@ -1084,6 +1156,13 @@ pub fn run() {
             pubsub_subscribe,
             pubsub_poll,
             pubsub_close,
+            monitor_stats,
+            monitor_slow_log,
+            monitor_clients,
+            monitor_command_stats,
+            command_stream_open,
+            command_stream_poll,
+            command_stream_close,
             activity_since,
             catalog_get,
             bulk_plan,
