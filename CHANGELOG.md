@@ -5,6 +5,14 @@ The section for a version becomes the notes of its GitHub Release (`scripts/rele
 
 ## [Unreleased]
 
+### Monitor
+- New **Monitor** view for Redis-compatible servers (⌘9 / Ctrl+9): commands per second, memory, clients, hit rate, network, CPU, keys, expired and evicted keys, each with its recent history. On a cluster the numbers are the sum of all primaries.
+- **Slow log**, connected **clients**, and **Commands**: which commands take the server's time, with calls, average time and failures.
+- **Live**: every command the server runs as it happens, with the busiest commands, key prefixes and clients. It uses `MONITOR`, so it asks first on production, is off for read-only connections, and stops when you leave the view.
+
+### Tabs
+- ⌘T / Ctrl+T (or the + next to the tabs) starts a new tab: the connection list opens with the filter focused, and the connection you pick opens in its own tab.
+
 ## [0.5.0] - 2026-12-06
 
 ### Snapshots

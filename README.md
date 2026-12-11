@@ -100,6 +100,14 @@ Every release has `SHA256SUMS-<platform>.txt` checksum files.
 </details>
 
 <details>
+<summary><b>Monitor</b></summary>
+
+- **Overview** (⌘9 / Ctrl+9 on Redis-compatible servers): commands per second, memory, clients, hit rate, network, CPU, keys, expired and evicted keys, with their recent history. A cluster shows the sum of its primaries.
+- **Slow log**, **Clients** and **Commands** (which commands take the server's time) load when opened and on Refresh.
+- **Live** shows every command the server runs, from every client, and ranks the busiest commands, key prefixes and clients. It uses `MONITOR`, which slows the server down: it asks first on production, is off for read-only connections, and stops when you leave the view. It is not available over TLS through an SSH tunnel or with a custom TLS server name.
+</details>
+
+<details>
 <summary><b>Console and Lua</b></summary>
 
 - Commands are uppercased as you type (keys and values are never changed); wildcards like `KEYS user:*` work.
@@ -113,7 +121,8 @@ On Windows and Linux use Ctrl instead of ⌘.
 
 | Shortcut | Action |
 |---|---|
-| ⌘1 – ⌘8 | Switch view: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots |
+| ⌘T | New tab: pick a connection to open |
+| ⌘1 – ⌘9 | Switch view: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots · Monitor |
 | ⌘Enter | Run the console line or Lua script |
 | ⌘S | Save the connection form |
 | ⌘⇧S | Take a snapshot |
