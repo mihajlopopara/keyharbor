@@ -5,7 +5,7 @@ import { useCatalogs } from './catalog'
 import type { SessionInfo } from '@/lib/bindings/SessionInfo'
 import type { ConnectionProfile } from '@/lib/bindings/ConnectionProfile'
 
-export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log' | 'topology' | 'commands' | 'snapshots'
+export type WorkspaceView = 'keys' | 'console' | 'lua' | 'pubsub' | 'log' | 'topology' | 'commands' | 'snapshots' | 'monitor'
 
 export interface OpenTab {
   tabId: string

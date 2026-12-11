@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots,
+// One open connection: Keys · Console · Lua · Pub/Sub · Log · Topology · Commands · Snapshots · Monitor,
 // limited to what the session's store can do (its capabilities).
 // The header carries the connection color so production is unmistakable.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -22,6 +22,7 @@ import LogPanel from './LogPanel.vue'
 import TopologyPanel from './TopologyPanel.vue'
 import CommandsPanel from './CommandsPanel.vue'
 import SnapshotsPanel from './SnapshotsPanel.vue'
+import MonitorPanel from './MonitorPanel.vue'
 import CaptureDialog from './CaptureDialog.vue'
 import RestoreDialog from './RestoreDialog.vue'
 import ExportDialog from './ExportDialog.vue'
@@ -45,6 +46,7 @@ const allViews: { id: WorkspaceView; label: string; icon: string; needs?: keyof 
   { id: 'topology', label: 'Topology', icon: 'pi pi-sitemap', needs: 'topology' },
   { id: 'commands', label: 'Commands', icon: 'pi pi-book', needs: 'command_catalog' },
   { id: 'snapshots', label: 'Snapshots', icon: 'pi pi-history', needs: 'snapshots' },
+  { id: 'monitor', label: 'Monitor', icon: 'pi pi-chart-line', needs: 'monitoring' },
 ]
 const caps = computed(() => props.tab.session.capabilities)
 const views = computed(() => allViews.filter((v) => !v.needs || caps.value[v.needs]))
@@ -58,7 +60,7 @@ function show(v: WorkspaceView) {
   visited.value = new Set(visited.value).add(v)
 }
 
-// ⌘1–⌘8 (Ctrl on Windows/Linux) switch views, ⌘⇧D opens the db selector and ⌘⇧S takes a snapshot, in the visible workspace only.
+// ⌘1–⌘9 (Ctrl on Windows/Linux) switch views, ⌘⇧D opens the db selector and ⌘⇧S takes a snapshot, in the visible workspace only.
 const isMac = navigator.userAgent.includes('Mac')
 function onKey(e: KeyboardEvent) {
   if (!props.visible || !(isMac ? e.metaKey : e.ctrlKey) || e.altKey) return
@@ -391,6 +393,7 @@ function onImportClose() {
       <div v-if="visited.has('topology')" v-show="tab.view === 'topology'" class="h-full"><TopologyPanel :tab="tab" :active="visible && tab.view === 'topology'" /></div>
       <div v-if="visited.has('commands')" v-show="tab.view === 'commands'" class="h-full"><CommandsPanel :tab="tab" /></div>
       <div v-if="visited.has('snapshots')" v-show="tab.view === 'snapshots'" class="h-full"><SnapshotsPanel :tab="tab" :active="visible && tab.view === 'snapshots'" /></div>
+      <div v-if="visited.has('monitor')" v-show="tab.view === 'monitor'" class="h-full"><MonitorPanel :tab="tab" :active="visible && tab.view === 'monitor'" /></div>
     </div>
     <CaptureDialog v-if="snap.capture && mine(snap.capture)" :tab="tab" :scope="snap.capture.scope" :source-label="snap.capture.sourceLabel" :key-text="snap.capture.keyText" @close="onCaptureClose" @open="onCaptureOpen" />
     <RestoreDialog v-if="snap.restore && mine(snap.restore)" :key="snap.restore.snapshotId + snap.restore.mode" :tab="tab" :snapshot-id="snap.restore.snapshotId" :mode="snap.restore.mode" :only="snap.restore.only ?? null" :only-count="snap.restore.onlyCount" @close="onRestoreClose" />
