@@ -9,6 +9,7 @@ pub mod command;
 pub mod encoding;
 pub mod error;
 pub mod keyspace;
+pub mod monitor;
 pub mod parser;
 pub mod profile;
 pub mod pubsub;
