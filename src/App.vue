@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Button from 'primevue/button'
 import Toast from 'primevue/toast'
 import ConfirmDialog from 'primevue/confirmdialog'
@@ -102,6 +102,27 @@ async function moveToGroup(p: ConnectionProfile, folder: string | null) {
 }
 
 const active = computed(() => connections.active)
+
+// ⌘T (Ctrl+T on Windows/Linux): new tab. It opens the connection list with
+// the filter focused; the connection picked there opens in its own tab.
+const isMac = navigator.userAgent.includes('Mac')
+const newTabKeys = isMac ? '⌘T' : 'Ctrl+T'
+async function newTab() {
+  connections.activeTabId = null
+  await nextTick()
+  const filter = document.querySelector<HTMLInputElement>('[data-kh-connection-filter]')
+  filter?.focus()
+  filter?.select()
+}
+function onKey(e: KeyboardEvent) {
+  if (!(isMac ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 't') return
+  e.preventDefault()
+  // A dialog on top keeps the keyboard.
+  if (document.querySelector('.p-dialog-mask') || passwordPrompt.value) return
+  newTab()
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
@@ -129,6 +150,9 @@ const active = computed(() => connections.active)
         <span class="truncate">{{ t.profile.name }}</span>
         <span v-if="t.profile.environment !== 'development'" class="rounded px-1 text-[8.5px] font-bold text-white" :style="{ background: envMeta(t.profile.environment).color }">{{ envMeta(t.profile.environment).short }}</span>
         <i class="pi pi-times ml-1 text-[9px] opacity-0 group-hover:opacity-70 hover:!opacity-100" role="button" aria-label="Close tab" @click.stop="connections.close(t.tabId)" />
+      </button>
+      <button type="button" class="kh-muted mb-0.5 ml-0.5 flex h-6 w-6 items-center justify-center rounded hover:bg-black/5 hover:text-[var(--kh-text)] dark:hover:bg-white/5" :aria-label="`New tab (${newTabKeys})`" v-tooltip.bottom="`New tab (${newTabKeys})`" data-kh-new-tab @click="newTab">
+        <i class="pi pi-plus text-[10px]" />
       </button>
       <span class="flex-1" />
       <Button v-tooltip.left="'Settings'" icon="pi pi-cog" text size="small" aria-label="Settings" class="mb-0.5" @click="snap.settingsOpen = true" />

@@ -232,7 +232,7 @@ const lineClass = (id: string) =>
       <Button icon="pi pi-plus" text size="small" aria-label="New connection" v-tooltip.bottom="'New connection'" @click="emit('create')" />
     </div>
     <div class="flex items-center gap-1 px-2 pb-2">
-      <InputText v-model="filter" size="small" class="min-w-0 flex-1" placeholder="Filter connections" aria-label="Filter connections" />
+      <InputText v-model="filter" data-kh-connection-filter size="small" class="min-w-0 flex-1" placeholder="Filter connections" aria-label="Filter connections" />
       <span class="flex shrink-0 items-center gap-px rounded p-px" style="background: var(--kh-badge-bg)" role="radiogroup" aria-label="Group connections">
         <button
           v-for="o in groupByOptions"
