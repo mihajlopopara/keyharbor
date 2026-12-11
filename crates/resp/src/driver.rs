@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use kh_app::ports::{
-    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, PubSubPort, RawCommandPort, SnapshotPort,
-    StoreDriver, StoreKind, StoreSession, TopologyPort,
+    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, MonitorPort, PubSubPort, RawCommandPort,
+    SnapshotPort, StoreDriver, StoreKind, StoreSession, TopologyPort,
 };
 
 use crate::bulk::{BulkPlan, BulkPlanRequest, BulkProgress, BulkReport, BulkRunRequest};
@@ -19,6 +19,7 @@ use crate::console::ConsoleInfo;
 use crate::error::EngineResult;
 use crate::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
 use crate::manager::{Engine, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse, SessionInfo};
+use crate::monitor::{ClientRow, CommandStat, CommandStreamPoll, ServerStats, SlowCommand};
 use crate::profile::{ConnectionProfile, Secrets, Topology};
 use crate::pubsub::PubSubPoll;
 use crate::snapshot::{
@@ -122,6 +123,10 @@ impl StoreSession for RespSession {
     fn snapshots(&self) -> Option<&dyn SnapshotPort> {
         Some(self)
     }
+
+    fn monitor(&self) -> Option<&dyn MonitorPort> {
+        Some(self)
+    }
 }
 
 #[async_trait]
@@ -213,6 +218,37 @@ impl PubSubPort for RespSession {
 
     fn close(&self, id: &str) -> bool {
         self.engine.pubsub_close(id)
+    }
+}
+
+#[async_trait]
+impl MonitorPort for RespSession {
+    async fn stats(&self) -> EngineResult<ServerStats> {
+        self.engine.monitor_stats(&self.id).await
+    }
+
+    async fn slow_log(&self, max: u32) -> EngineResult<Vec<SlowCommand>> {
+        self.engine.monitor_slow_log(&self.id, max).await
+    }
+
+    async fn clients(&self) -> EngineResult<Vec<ClientRow>> {
+        self.engine.monitor_clients(&self.id).await
+    }
+
+    async fn command_stats(&self) -> EngineResult<Vec<CommandStat>> {
+        self.engine.monitor_command_stats(&self.id).await
+    }
+
+    async fn stream_open(&self) -> EngineResult<String> {
+        self.engine.command_stream_open(&self.id).await
+    }
+
+    fn stream_poll(&self, id: &str, after_seq: f64, max: usize) -> EngineResult<CommandStreamPoll> {
+        self.engine.command_stream_poll(id, after_seq, max)
+    }
+
+    fn stream_close(&self, id: &str) -> bool {
+        self.engine.command_stream_close(id)
     }
 }
 

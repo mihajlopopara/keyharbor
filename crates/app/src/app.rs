@@ -11,6 +11,7 @@ use kh_domain::catalog::{CommandCatalog, ServerCommands};
 use kh_domain::command::{KeyCommand, KeyCommandResult};
 use kh_domain::error::{EngineError, EngineResult, ErrorKind};
 use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
+use kh_domain::monitor::{ClientRow, CommandStat, CommandStreamPoll, ServerStats, SlowCommand};
 use kh_domain::profile::{ConnectionProfile, Secrets};
 use kh_domain::pubsub::PubSubPoll;
 use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
@@ -34,6 +35,7 @@ use crate::snapshot_files::SnapshotLibrary;
 enum Handle {
     Console,
     PubSub,
+    CommandStream,
     BulkPlan,
     Compare,
     RestorePlan,
@@ -314,6 +316,60 @@ impl App {
         };
         self.forget(Handle::PubSub, id);
         s.pubsub().is_some_and(|p| p.close(id))
+    }
+
+    // ---- monitoring
+
+    pub async fn monitor_stats(&self, connection_id: &str) -> EngineResult<ServerStats> {
+        let s = self.session(connection_id)?;
+        s.monitor().ok_or_else(|| unsupported("monitoring"))?.stats().await
+    }
+
+    pub async fn monitor_slow_log(&self, connection_id: &str, max: u32) -> EngineResult<Vec<SlowCommand>> {
+        let s = self.session(connection_id)?;
+        s.monitor()
+            .ok_or_else(|| unsupported("monitoring"))?
+            .slow_log(max)
+            .await
+    }
+
+    pub async fn monitor_clients(&self, connection_id: &str) -> EngineResult<Vec<ClientRow>> {
+        let s = self.session(connection_id)?;
+        s.monitor().ok_or_else(|| unsupported("monitoring"))?.clients().await
+    }
+
+    pub async fn monitor_command_stats(&self, connection_id: &str) -> EngineResult<Vec<CommandStat>> {
+        let s = self.session(connection_id)?;
+        s.monitor()
+            .ok_or_else(|| unsupported("monitoring"))?
+            .command_stats()
+            .await
+    }
+
+    pub async fn command_stream_open(&self, connection_id: &str) -> EngineResult<String> {
+        let s = self.session(connection_id)?;
+        let id = s
+            .monitor()
+            .ok_or_else(|| unsupported("monitoring"))?
+            .stream_open()
+            .await?;
+        self.remember(Handle::CommandStream, &id, connection_id);
+        Ok(id)
+    }
+
+    pub fn command_stream_poll(&self, id: &str, after_seq: f64, max: usize) -> EngineResult<CommandStreamPoll> {
+        let s = self.session_of(Handle::CommandStream, id, "command stream")?;
+        s.monitor()
+            .ok_or_else(|| unsupported("monitoring"))?
+            .stream_poll(id, after_seq, max)
+    }
+
+    pub fn command_stream_close(&self, id: &str) -> bool {
+        let Ok(s) = self.session_of(Handle::CommandStream, id, "command stream") else {
+            return false;
+        };
+        self.forget(Handle::CommandStream, id);
+        s.monitor().is_some_and(|m| m.stream_close(id))
     }
 
     // ---- topology and command catalog

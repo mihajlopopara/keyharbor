@@ -16,8 +16,8 @@ use base64::Engine as _;
 use kh_app::activity::ActivityLog;
 use kh_app::ops::OpRegistry;
 use kh_app::ports::{
-    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, PubSubPort, RawCommandPort, SnapshotPort,
-    StoreDriver, StoreKind, StoreSession, TopologyPort,
+    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, MonitorPort, PubSubPort, RawCommandPort,
+    SnapshotPort, StoreDriver, StoreKind, StoreSession, TopologyPort,
 };
 use kh_domain::capabilities::Capabilities;
 use kh_domain::classification::Risk;
@@ -297,6 +297,7 @@ impl UpstashSession {
             bulk: false,
             snapshots: false,
             memory_usage: true,
+            monitoring: false,
         }
     }
 
@@ -408,6 +409,10 @@ impl StoreSession for UpstashSession {
         None
     }
     fn snapshots(&self) -> Option<&dyn SnapshotPort> {
+        None
+    }
+
+    fn monitor(&self) -> Option<&dyn MonitorPort> {
         None
     }
 }

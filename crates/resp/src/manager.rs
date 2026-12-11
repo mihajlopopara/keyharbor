@@ -61,6 +61,7 @@ pub(crate) fn capabilities(profile: &ConnectionProfile, server: &ServerSummary) 
         bulk: true,
         snapshots: true,
         memory_usage: true,
+        monitoring: true,
     }
 }
 
@@ -294,6 +295,7 @@ pub struct Engine {
     pub activity: Arc<crate::activity::ActivityLog>,
     pub(crate) consoles: crate::console::Consoles,
     pub(crate) pubsubs: crate::pubsub::PubSubs,
+    pub(crate) streams: crate::monitor::CommandStreams,
     pub(crate) bulk: crate::bulk::BulkState,
     pub(crate) snapshots: crate::snapshot::SnapshotJobs,
     /// Snapshot files and job progress, shared with the application.
@@ -333,6 +335,7 @@ impl Engine {
             activity,
             consoles: Default::default(),
             pubsubs: Default::default(),
+            streams: Default::default(),
             bulk: Default::default(),
             snapshots: Default::default(),
             library,
@@ -559,6 +562,7 @@ impl Engine {
         s.set_state(ConnState::Disconnected);
         self.consoles_close_for(connection_id);
         self.pubsubs_close_for(connection_id);
+        self.command_streams_close_for(connection_id);
         self.bulk_close_for(connection_id);
         self.snapshots_close_for(connection_id);
         self.ops.cancel_connection(connection_id);
@@ -646,8 +650,9 @@ impl Engine {
         );
     }
 
+    /// `exec_bytes` without the activity log entry.
     #[allow(clippy::too_many_arguments)]
-    async fn exec_bytes_inner(
+    pub(crate) async fn exec_bytes_inner(
         &self,
         request_id: &str,
         connection_id: &str,

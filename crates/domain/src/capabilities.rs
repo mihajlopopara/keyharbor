@@ -38,4 +38,6 @@ pub struct Capabilities {
     pub snapshots: bool,
     /// The server reports memory used per key.
     pub memory_usage: bool,
+    /// Server counters, slow commands, clients and the live command stream.
+    pub monitoring: bool,
 }

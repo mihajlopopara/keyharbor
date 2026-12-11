@@ -57,4 +57,8 @@ snapshots: boolean,
 /**
  * The server reports memory used per key.
  */
-memory_usage: boolean, };
+memory_usage: boolean, 
+/**
+ * Server counters, slow commands, clients and the live command stream.
+ */
+monitoring: boolean, };

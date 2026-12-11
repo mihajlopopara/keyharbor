@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use kh_app::activity::ActivityLog;
 use kh_app::ops::OpRegistry;
 use kh_app::ports::{
-    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, PubSubPort, RawCommandPort, SnapshotPort,
-    StoreDriver, StoreKind, StoreSession, TopologyPort,
+    BulkPort, CatalogPort, ConsolePort, KeyCommandPort, KeyspacePort, MonitorPort, PubSubPort, RawCommandPort,
+    SnapshotPort, StoreDriver, StoreKind, StoreSession, TopologyPort,
 };
 use kh_domain::capabilities::Capabilities;
 use kh_domain::command::{CommandOutcome, Element, KeyCommand, KeyCommandResult};
@@ -520,6 +520,7 @@ impl MemcachedSession {
             bulk: false,
             snapshots: false,
             memory_usage: false,
+            monitoring: false,
         }
     }
 
@@ -624,6 +625,10 @@ impl StoreSession for MemcachedSession {
         None
     }
     fn snapshots(&self) -> Option<&dyn SnapshotPort> {
+        None
+    }
+
+    fn monitor(&self) -> Option<&dyn MonitorPort> {
         None
     }
 }

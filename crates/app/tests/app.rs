@@ -70,6 +70,9 @@ impl StoreSession for FakeSession {
     fn snapshots(&self) -> Option<&dyn kh_app::ports::SnapshotPort> {
         None
     }
+    fn monitor(&self) -> Option<&dyn kh_app::ports::MonitorPort> {
+        None
+    }
 }
 
 #[async_trait]
@@ -194,11 +197,17 @@ async fn features_the_store_lacks_are_refused_as_unsupported() {
         ErrorKind::Unsupported
     );
     assert_eq!(app.topology(&c).await.unwrap_err().kind, ErrorKind::Unsupported);
+    assert_eq!(app.monitor_stats(&c).await.unwrap_err().kind, ErrorKind::Unsupported);
+    assert_eq!(
+        app.command_stream_open(&c).await.unwrap_err().kind,
+        ErrorKind::Unsupported
+    );
     assert_eq!(app.catalog_current(&c).unwrap_err().kind, ErrorKind::Unsupported);
 
     // Ids nobody handed out are unknown, not routed somewhere by chance.
     assert_eq!(app.console_info("nope").unwrap_err().kind, ErrorKind::InvalidInput);
     assert!(!app.pubsub_close("nope"));
+    assert!(!app.command_stream_close("nope"));
     assert!(app.compare_connection("nope").is_none());
     assert!(app.snapshot_progress("nope").is_none());
 }

@@ -13,6 +13,7 @@ pub mod error;
 pub mod key_commands;
 pub mod keyspace;
 pub mod manager;
+pub mod monitor;
 pub mod pipe;
 pub mod pubsub;
 pub mod slot;

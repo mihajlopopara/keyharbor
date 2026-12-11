@@ -13,6 +13,7 @@ use kh_domain::catalog::{CommandCatalog, ServerCommands};
 use kh_domain::command::{KeyCommand, KeyCommandResult};
 use kh_domain::error::EngineResult;
 use kh_domain::keyspace::{KeyDetails, LoadRequest, ScanPage, ScanRequest};
+use kh_domain::monitor::{ClientRow, CommandStat, CommandStreamPoll, ServerStats, SlowCommand};
 use kh_domain::profile::{ConnectionProfile, Secrets};
 use kh_domain::pubsub::PubSubPoll;
 use kh_domain::raw::{ConsoleInfo, ExecRequest, ExecResponse, PipelineRequest, PipelineResponse};
@@ -61,6 +62,7 @@ pub trait StoreSession: Send + Sync {
     fn catalog(&self) -> Option<&dyn CatalogPort>;
     fn bulk(&self) -> Option<&dyn BulkPort>;
     fn snapshots(&self) -> Option<&dyn SnapshotPort>;
+    fn monitor(&self) -> Option<&dyn MonitorPort>;
 }
 
 #[async_trait]
@@ -126,6 +128,24 @@ pub trait TopologyPort: Send + Sync {
     async fn topology(&self) -> EngineResult<TopologyInfo>;
     /// Starts a failover of a replicated deployment; returns a status text.
     async fn failover(&self) -> EngineResult<String>;
+}
+
+/// What the server is doing: counters, slow commands, clients and the live
+/// command stream.
+#[async_trait]
+pub trait MonitorPort: Send + Sync {
+    /// One reading of the server's counters; polled, so it stays out of the
+    /// activity log.
+    async fn stats(&self) -> EngineResult<ServerStats>;
+    /// Slowest-logged commands, newest first.
+    async fn slow_log(&self, max: u32) -> EngineResult<Vec<SlowCommand>>;
+    async fn clients(&self) -> EngineResult<Vec<ClientRow>>;
+    async fn command_stats(&self) -> EngineResult<Vec<CommandStat>>;
+    /// Starts streaming every command the server runs. It slows the server
+    /// down while open.
+    async fn stream_open(&self) -> EngineResult<String>;
+    fn stream_poll(&self, id: &str, after_seq: f64, max: usize) -> EngineResult<CommandStreamPoll>;
+    fn stream_close(&self, id: &str) -> bool;
 }
 
 /// The server's command catalog (specs, docs, permissions).
